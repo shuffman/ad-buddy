@@ -6,7 +6,7 @@ workers_dev = false
 preview_urls = false
 
 # Every hostname here must be in the Cloudflare Access app "ad-buddy" first.
-routes = [{ pattern = "adbuddy-next.carbuddynetwork.com", custom_domain = true }]
+routes = [{ pattern = "adbuddy.carbuddynetwork.com", custom_domain = true }]
 
 [observability]
 enabled = true
