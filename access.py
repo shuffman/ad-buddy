@@ -11,6 +11,7 @@ import os
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
+import httpx
 import jwt
 
 TEAM_DOMAIN = os.environ.get("CF_ACCESS_TEAM_DOMAIN", "https://wild-unit-225c.cloudflareaccess.com")
@@ -24,7 +25,12 @@ QUOTA_TZ = ZoneInfo("America/Los_Angeles")
 
 _jwks = jwt.PyJWKClient(f"{TEAM_DOMAIN}/cdn-cgi/access/certs", cache_keys=True)
 
-# (email, YYYY-MM-DD) → ads started that day. In memory: a redeploy resets it.
+# On Cloudflare the count is kept by the Worker (worker/src/index.js), because the
+# container's memory is lost whenever it sleeps. Without QUOTA_URL (local runs)
+# it is counted in memory here.
+QUOTA_URL = os.environ.get("QUOTA_URL", "")
+
+# (email, YYYY-MM-DD) → ads started that day.
 _usage: dict[tuple[str, str], int] = {}
 
 
@@ -59,17 +65,26 @@ def _today() -> str:
     return datetime.now(QUOTA_TZ).date().isoformat()
 
 
+def _quota(op: str, email: str, **extra) -> dict:
+    r = httpx.post(f"{QUOTA_URL}/{op}", json={"email": email, "day": _today(), **extra}, timeout=10)
+    r.raise_for_status()
+    return r.json()
+
+
 def remaining(email: str) -> int | None:
     """Ads left today; None means unlimited."""
     if is_admin(email):
         return None
-    return max(0, FRIEND_DAILY_LIMIT - _usage.get((email, _today()), 0))
+    used = _quota("used", email)["used"] if QUOTA_URL else _usage.get((email, _today()), 0)
+    return max(0, FRIEND_DAILY_LIMIT - used)
 
 
 def try_consume(email: str) -> bool:
     """Count one ad against today's quota. False if the quota is used up."""
     if is_admin(email):
         return True
+    if QUOTA_URL:
+        return _quota("consume", email, limit=FRIEND_DAILY_LIMIT)["ok"]
     key = (email, _today())
     if _usage.get(key, 0) >= FRIEND_DAILY_LIMIT:
         return False
@@ -79,6 +94,11 @@ def try_consume(email: str) -> bool:
 
 def refund(email: str) -> None:
     """Give back an ad whose job failed."""
+    if is_admin(email):
+        return
+    if QUOTA_URL:
+        _quota("refund", email)
+        return
     key = (email, _today())
     if _usage.get(key, 0) > 0:
         _usage[key] -= 1

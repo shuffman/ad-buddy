@@ -54,7 +54,7 @@ async def require_access(request: Request, call_next):
 
 @app.get("/healthz")
 async def healthz():
-    return {"ok": True}
+    return {"ok": True, "commit": os.environ.get("COMMIT", "")}
 
 
 # ── Pages ──────────────────────────────────────────────────────────────────────
@@ -67,7 +67,7 @@ async def index(request: Request):
         {
             "request": request,
             "error": error,
-            "remaining": access.remaining(request.state.email),
+            "remaining": await asyncio.to_thread(access.remaining, request.state.email),
             "daily_limit": access.FRIEND_DAILY_LIMIT,
         },
     )
@@ -119,7 +119,7 @@ async def process(
         return JSONResponse({"error": "no_files"}, status_code=400)
 
     email = request.state.email
-    if not access.try_consume(email):
+    if not await asyncio.to_thread(access.try_consume, email):
         return JSONResponse({"error": "limit"}, status_code=429)
 
     job_id = str(uuid.uuid4())
@@ -241,8 +241,8 @@ async def _run_job(
         job.update({"step": "done", "detail": "Done!", "progress": 100, "result_id": result_id})
 
     except Exception as e:
-        access.refund(email)
         job.update({"step": "error", "error": str(e), "progress": 0})
+        await asyncio.to_thread(access.refund, email)
 
 
 # ── SSE progress stream ────────────────────────────────────────────────────────

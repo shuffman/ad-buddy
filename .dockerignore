@@ -1,0 +1,10 @@
+.git
+.env
+.venv
+worker
+tests
+__pycache__
+*.pyc
+.DS_Store
+deploy.sh
+railway.json

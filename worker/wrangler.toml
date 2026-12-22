@@ -1,0 +1,32 @@
+# adbuddy: a Worker in front of one container. Deploy with ../deploy.sh.
+name = "adbuddy"
+main = "src/index.js"
+compatibility_date = "2026-12-01"
+workers_dev = false
+preview_urls = false
+
+# Every hostname here must be in the Cloudflare Access app "ad-buddy" first.
+routes = [{ pattern = "adbuddy-next.carbuddynetwork.com", custom_domain = true }]
+
+[observability]
+enabled = true
+
+[version_metadata]
+binding = "VERSION"
+
+[[containers]]
+name = "adbuddy"
+class_name = "AdBuddy"
+scheduling_policy = "durable_object"
+
+[containers.images.app]
+dockerfile = "../Dockerfile"
+build_context = ".."
+
+[[durable_objects.bindings]]
+name = "ADBUDDY"
+class_name = "AdBuddy"
+
+[exports.AdBuddy]
+type = "durable-object"
+storage = "sqlite"
