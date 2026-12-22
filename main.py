@@ -9,6 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from typing import List, Optional
 
+import httpx
 from dotenv import load_dotenv
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, StreamingResponse
@@ -62,12 +63,16 @@ async def healthz():
 @app.get("/", response_class=HTMLResponse)
 async def index(request: Request):
     error = request.query_params.get("error", "")
+    try:
+        remaining = await asyncio.to_thread(access.remaining, request.state.email)
+    except httpx.HTTPError:
+        remaining = None   # show the page without the count; /process still checks it
     return templates.TemplateResponse(
         "index.html",
         {
             "request": request,
             "error": error,
-            "remaining": await asyncio.to_thread(access.remaining, request.state.email),
+            "remaining": remaining,
             "daily_limit": access.FRIEND_DAILY_LIMIT,
         },
     )
@@ -89,6 +94,12 @@ async def result_page(request: Request, result_id: str):
             "drive_error": data.get("drive_error"),
         },
     )
+
+
+@app.get("/alive/{result_id}")
+async def alive(result_id: str):
+    """Asked by an open result page: keeps the container awake, and says when the ad is gone."""
+    return JSONResponse({"ok": result_id in _results}, headers={"Cache-Control": "no-store"})
 
 
 # ── Process: read uploads, start background job, return job_id ─────────────────
@@ -119,7 +130,14 @@ async def process(
         return JSONResponse({"error": "no_files"}, status_code=400)
 
     email = request.state.email
-    if not await asyncio.to_thread(access.try_consume, email):
+    charge = access.new_charge()
+    try:
+        allowed = await asyncio.to_thread(access.try_consume, email, charge)
+    except httpx.HTTPError:
+        await asyncio.to_thread(access.refund, email, charge)   # it may have been counted
+        return JSONResponse(
+            {"error": "Could not check today's limit. Please try again in a minute."}, status_code=503)
+    if not allowed:
         return JSONResponse({"error": "limit"}, status_code=429)
 
     job_id = str(uuid.uuid4())
@@ -133,7 +151,7 @@ async def process(
     }
 
     asyncio.create_task(
-        _run_job(job_id, email, raw_images, raw_pdfs, gdrive_url.strip(), extra_info.strip())
+        _run_job(job_id, email, charge, raw_images, raw_pdfs, gdrive_url.strip(), extra_info.strip())
     )
 
     return JSONResponse({"job_id": job_id})
@@ -144,6 +162,7 @@ async def process(
 async def _run_job(
     job_id: str,
     email: str,
+    charge: str,
     raw_images: list[bytes],
     raw_pdfs: list[bytes],
     gdrive_url: str,
@@ -183,6 +202,7 @@ async def _run_job(
                 "error": "No images or documents found. Check your Drive link or upload files directly.",
                 "progress": 0,
             })
+            await asyncio.to_thread(access.refund, email, charge)
             return
 
         # ── 2. Enhance images ───────────────────────────────────────────────
@@ -202,6 +222,10 @@ async def _run_job(
 
         enhanced_images = [r for r in enhanced_results if isinstance(r, bytes)]
         resized_images = [r for r in resized_results if isinstance(r, bytes)]
+        unread = n - len(enhanced_images)
+        if unread:
+            note = f"{unread} of {n} photos could not be read and were left out."
+            job["drive_error"] = " ".join(filter(None, [job["drive_error"], note]))
 
         # ── 3. Analyze ──────────────────────────────────────────────────────
         status("analyzing", "Analyzing item…", 62)
@@ -239,10 +263,11 @@ async def _run_job(
         }
 
         job.update({"step": "done", "detail": "Done!", "progress": 100, "result_id": result_id})
+        await asyncio.to_thread(access.settle, email, charge)
 
     except Exception as e:
         job.update({"step": "error", "error": str(e), "progress": 0})
-        await asyncio.to_thread(access.refund, email)
+        await asyncio.to_thread(access.refund, email, charge)
 
 
 # ── SSE progress stream ────────────────────────────────────────────────────────

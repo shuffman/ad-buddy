@@ -172,36 +172,45 @@ if (document.getElementById('uploadForm')) {
       if (body.error) throw new Error(body.error);
 
       const { job_id } = body;
-      const es = new EventSource(`/progress/${job_id}`);
+      let es, drops = 0;
 
-      es.onmessage = (evt) => {
-        const data = JSON.parse(evt.data);
+      // The job carries on if the stream drops, and a new stream picks up where
+      // it is. Give up only when it cannot be reached for about 30 seconds.
+      const connect = () => {
+        es = new EventSource(`/progress/${job_id}`);
 
-        if (data.step === 'error') {
+        es.onmessage = (evt) => {
+          drops = 0;
+          const data = JSON.parse(evt.data);
+
+          if (data.step === 'error') {
+            es.close();
+            overlay.classList.add('hidden');
+            submitBtn.disabled = false;
+            alert('Error: ' + (data.error || 'Something went wrong.'));
+            return;
+          }
+
+          setProgress(data.detail, data.progress);
+
+          if (data.step === 'done') {
+            es.close();
+            setProgress('Done!', 100);
+            setTimeout(() => {
+              window.location.href = `/result/${data.result_id}`;
+            }, 300);
+          }
+        };
+
+        es.onerror = () => {
           es.close();
+          if (++drops <= 10) { setTimeout(connect, 3000); return; }
           overlay.classList.add('hidden');
           submitBtn.disabled = false;
-          alert('Error: ' + (data.error || 'Something went wrong.'));
-          return;
-        }
-
-        setProgress(data.detail, data.progress);
-
-        if (data.step === 'done') {
-          es.close();
-          setProgress('Done!', 100);
-          setTimeout(() => {
-            window.location.href = `/result/${data.result_id}`;
-          }, 300);
-        }
+          alert('Lost connection to server. Please try again.');
+        };
       };
-
-      es.onerror = () => {
-        es.close();
-        overlay.classList.add('hidden');
-        submitBtn.disabled = false;
-        alert('Lost connection to server. Please try again.');
-      };
+      connect();
 
     } catch (err) {
       overlay.classList.add('hidden');
@@ -230,6 +239,31 @@ if (typeof RAW_LISTING !== 'undefined') {
   }
 
   setListing(RAW_LISTING);
+
+  // The server keeps an unpublished ad only while it is awake. Keep it awake for
+  // up to 3 hours after the last thing done here, and say so if the ad is gone.
+  let lastActive = Date.now();
+  ['input', 'click', 'keydown'].forEach(t =>
+    document.addEventListener(t, () => { lastActive = Date.now(); }, true));
+  const aliveTimer = setInterval(checkAlive, 10 * 60 * 1000);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) { lastActive = Date.now(); checkAlive(); }
+  });
+  async function checkAlive() {
+    if (Date.now() - lastActive > 3 * 60 * 60 * 1000) return;
+    try {
+      const res = await fetch(`/alive/${RESULT_ID}`);
+      if (!res.ok || (await res.json()).ok) return;
+    } catch { return; }   // offline or signed out: says nothing about the ad
+    if (document.getElementById('expiredBar')) return;
+    clearInterval(aliveTimer);
+    const bar = document.createElement('div');
+    bar.id = 'expiredBar';
+    bar.className = 'drive-error-bar';
+    bar.innerHTML = '<i class="bi bi-exclamation-circle"></i><span>This ad has expired on the server, '
+      + 'so it can no longer be published or downloaded. Copy the text now if you want to keep it.</span>';
+    document.querySelector('.workspace').before(bar);
+  }
 
   // ── Gallery navigation ──
   let currentIdx = 0;

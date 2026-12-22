@@ -1,6 +1,9 @@
 import io
 
 from PIL import Image, ImageEnhance, ImageFilter, ImageOps
+from pillow_heif import register_heif_opener
+
+register_heif_opener()   # iPhone photos
 
 MAX_DIMENSION = 2400
 ANALYSIS_DIMENSION = 1024

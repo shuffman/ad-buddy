@@ -7,12 +7,17 @@ verifying that here is what makes the email inside it trustworthy, since the
 origin can also be reached directly with a forged email header.
 """
 
+import logging
 import os
+import time
+import uuid
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
 import httpx
 import jwt
+
+log = logging.getLogger("uvicorn.error")
 
 TEAM_DOMAIN = os.environ.get("CF_ACCESS_TEAM_DOMAIN", "https://wild-unit-225c.cloudflareaccess.com")
 AUD = os.environ.get("CF_ACCESS_AUD", "")
@@ -32,6 +37,7 @@ QUOTA_URL = os.environ.get("QUOTA_URL", "")
 
 # (email, YYYY-MM-DD) → ads started that day.
 _usage: dict[tuple[str, str], int] = {}
+_pending: dict[str, tuple[str, str]] = {}   # charge → its key in _usage
 
 
 class AccessDenied(Exception):
@@ -79,26 +85,52 @@ def remaining(email: str) -> int | None:
     return max(0, FRIEND_DAILY_LIMIT - used)
 
 
-def try_consume(email: str) -> bool:
-    """Count one ad against today's quota. False if the quota is used up."""
+def new_charge() -> str:
+    return uuid.uuid4().hex
+
+
+def try_consume(email: str, charge: str) -> bool:
+    """Count one ad against today's quota. False if the quota is used up.
+
+    `charge` names this ad. The Worker holds it as pending until settle() or
+    refund(), and gives back whatever is pending when the container restarts, so
+    a job that dies with its container does not cost the friend an ad.
+    """
     if is_admin(email):
         return True
     if QUOTA_URL:
-        return _quota("consume", email, limit=FRIEND_DAILY_LIMIT)["ok"]
+        return _quota("consume", email, charge=charge, limit=FRIEND_DAILY_LIMIT)["ok"]
     key = (email, _today())
     if _usage.get(key, 0) >= FRIEND_DAILY_LIMIT:
         return False
     _usage[key] = _usage.get(key, 0) + 1
+    _pending[charge] = key
     return True
 
 
-def refund(email: str) -> None:
-    """Give back an ad whose job failed."""
+def settle(email: str, charge: str) -> None:
+    """The ad was made: the charge stands."""
+    _finish("settle", email, charge)
+
+
+def refund(email: str, charge: str) -> None:
+    """Give back an ad whose job failed. Safe to repeat."""
+    _finish("refund", email, charge)
+
+
+def _finish(op: str, email: str, charge: str) -> None:
     if is_admin(email):
         return
-    if QUOTA_URL:
-        _quota("refund", email)
+    if not QUOTA_URL:
+        key = _pending.pop(charge, None)
+        if key and op == "refund":
+            _usage[key] -= 1
         return
-    key = (email, _today())
-    if _usage.get(key, 0) > 0:
-        _usage[key] -= 1
+    for attempt in range(3):
+        try:
+            _quota(op, email, charge=charge)
+            return
+        except httpx.HTTPError as e:
+            log.warning("quota %s failed (try %d of 3): %r", op, attempt + 1, e)
+            time.sleep(1 + attempt)
+    log.error("quota %s gave up; the charge is released when the container next starts", op)

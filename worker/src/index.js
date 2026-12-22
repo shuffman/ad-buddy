@@ -13,6 +13,7 @@ const IDLE_MS = 30 * 60 * 1000;
 const APP_VARS = [
   "ANTHROPIC_API_KEY", "GITHUB_TOKEN", "GOOGLE_DRIVE_API_KEY",
   "CF_ACCESS_AUD", "ADMIN_EMAILS", "FRIEND_DAILY_LIMIT", "COMMIT",
+  "CONTACT_EMAIL", "CF_ACCESS_TEAM_DOMAIN", // optional; the app has defaults
 ];
 
 export class AdBuddy extends DurableObject {
@@ -43,6 +44,7 @@ export class AdBuddy extends DurableObject {
       if (info && info.labels.version !== version) await c.destroy();
     }
     if (!c.running) {
+      await this.quotaReleasePending(); // jobs that died with the last container
       const env = { QUOTA_URL: "http://quota.internal" };
       for (const k of APP_VARS) if (this.env[k]) env[k] = this.env[k];
       await c.interceptOutboundHttp("quota.internal", this.ctx.exports.Quota);
@@ -79,30 +81,48 @@ export class AdBuddy extends DurableObject {
     return (await this.ctx.storage.get(`quota:${day}:${email}`)) ?? 0;
   }
 
-  async quotaConsume(email, day, limit) {
+  async quotaConsume(email, day, limit, charge) {
     const old = await this.ctx.storage.list({ start: "quota:", end: `quota:${day}:`, limit: 128 });
     if (old.size) await this.ctx.storage.delete([...old.keys()]);
     const used = await this.quotaUsed(email, day);
     if (used >= limit) return false;
-    await this.ctx.storage.put(`quota:${day}:${email}`, used + 1);
+    await this.ctx.storage.put({
+      [`quota:${day}:${email}`]: used + 1,
+      [`pending:${charge}`]: `quota:${day}:${email}`,
+    });
     return true;
   }
 
-  async quotaRefund(email, day) {
-    const used = await this.quotaUsed(email, day);
-    if (used > 0) await this.ctx.storage.put(`quota:${day}:${email}`, used - 1);
+  async quotaSettle(charge) {
+    await this.ctx.storage.delete(`pending:${charge}`);
+  }
+
+  // Does nothing for a charge already settled or refunded, so it can be retried.
+  async quotaRefund(charge) {
+    const key = await this.ctx.storage.get(`pending:${charge}`);
+    if (!key) return;
+    await this.ctx.storage.delete(`pending:${charge}`);
+    const used = (await this.ctx.storage.get(key)) ?? 0;
+    if (used > 0) await this.ctx.storage.put(key, used - 1);
+  }
+
+  async quotaReleasePending() {
+    for (const k of (await this.ctx.storage.list({ prefix: "pending:" })).keys()) {
+      await this.quotaRefund(k.slice("pending:".length));
+    }
   }
 }
 
 // Reached only from inside the container, as http://quota.internal/<op>.
 export class Quota extends WorkerEntrypoint {
   async fetch(request) {
-    const { email, day, limit } = await request.json();
+    const { email, day, limit, charge } = await request.json();
     const store = this.env.ADBUDDY.getByName(INSTANCE);
     switch (new URL(request.url).pathname) {
       case "/used": return Response.json({ used: await store.quotaUsed(email, day) });
-      case "/consume": return Response.json({ ok: await store.quotaConsume(email, day, limit) });
-      case "/refund": await store.quotaRefund(email, day); return Response.json({ ok: true });
+      case "/consume": return Response.json({ ok: await store.quotaConsume(email, day, limit, charge) });
+      case "/settle": await store.quotaSettle(charge); return Response.json({ ok: true });
+      case "/refund": await store.quotaRefund(charge); return Response.json({ ok: true });
       default: return new Response("not found", { status: 404 });
     }
   }

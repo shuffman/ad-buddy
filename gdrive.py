@@ -75,24 +75,26 @@ async def fetch_files_from_drive(
     key = _api_key()
     drive_id, drive_type = _parse_url(url)
 
-    async with httpx.AsyncClient(timeout=120, follow_redirects=True) as client:
-        if drive_type == "folder":
-            return await _fetch_folder(client, drive_id, key, on_progress)
-        else:
-            return await _fetch_single_file(client, drive_id, key, on_progress)
+    # The key goes in a header: httpx puts the full URL in its error messages.
+    async with httpx.AsyncClient(
+        timeout=120, follow_redirects=True, headers={"X-Goog-Api-Key": key}
+    ) as client:
+        fetch = _fetch_folder if drive_type == "folder" else _fetch_single_file
+        try:
+            return await fetch(client, drive_id, on_progress)
+        except httpx.HTTPError as e:
+            raise ValueError("Google Drive did not answer. Please try again.") from e
 
 
 async def _fetch_folder(
     client: httpx.AsyncClient,
     folder_id: str,
-    key: str,
     on_progress: Callable[[int, int], None] | None = None,
 ) -> tuple[list[bytes], list[bytes], str]:
     r = await client.get(
         f"{DRIVE_API}/files",
         params={
             "q": f"'{folder_id}' in parents and trashed=false",
-            "key": key,
             "fields": "files(id,name,mimeType)",
             "pageSize": 100,
             "orderBy": "name",
@@ -128,7 +130,7 @@ async def _fetch_folder(
     pdfs: list[bytes] = []
 
     for i, (fid, kind) in enumerate(all_ids):
-        data = await _download(client, fid, key)
+        data = await _download(client, fid)
         if data:
             (images if kind == "image" else pdfs).append(data)
         if on_progress:
@@ -151,17 +153,16 @@ async def _fetch_folder(
 async def _fetch_single_file(
     client: httpx.AsyncClient,
     file_id: str,
-    key: str,
     on_progress: Callable[[int, int], None] | None = None,
 ) -> tuple[list[bytes], list[bytes], str]:
     r = await client.get(
         f"{DRIVE_API}/files/{file_id}",
-        params={"key": key, "fields": "name,mimeType"},
+        params={"fields": "name,mimeType"},
     )
     _check_response(r, "file")
     info = r.json()
 
-    data = await _download(client, file_id, key)
+    data = await _download(client, file_id)
     if on_progress:
         on_progress(1, 1)
     if not data:
@@ -175,11 +176,11 @@ async def _fetch_single_file(
     return [data], [], "Downloaded 1 photo from Google Drive"
 
 
-async def _download(client: httpx.AsyncClient, file_id: str, key: str) -> bytes | None:
+async def _download(client: httpx.AsyncClient, file_id: str) -> bytes | None:
     try:
         r = await client.get(
             f"{DRIVE_API}/files/{file_id}",
-            params={"alt": "media", "key": key},
+            params={"alt": "media"},
         )
         if r.status_code == 200:
             return r.content
@@ -199,4 +200,5 @@ def _check_response(r: httpx.Response, kind: str) -> None:
         raise ValueError(
             f"Google Drive {kind} not found. Check that the link is correct."
         )
-    r.raise_for_status()
+    if r.status_code != 200:
+        raise ValueError(f"Google Drive returned an error ({r.status_code}). Please try again.")
