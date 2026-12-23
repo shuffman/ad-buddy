@@ -466,7 +466,7 @@ if (typeof RAW_LISTING !== 'undefined') {
    YOUR ADS: sidebar and one ad's page
    ════════════════════════════════════════ */
 async function loadSidebar() {
-  const list = document.getElementById('adList');
+  const list = document.getElementById('listingRows');
   if (!list) return;
   try {
     const res = await fetch(`/sidebar?current=${encodeURIComponent(list.dataset.current)}`);
@@ -478,12 +478,12 @@ async function loadSidebar() {
 }
 loadSidebar();
 
-const adActions = document.getElementById('adActions');
-if (adActions) {
-  const btn     = adActions.querySelector('[data-do]');
+const listingActions = document.getElementById('listingActions');
+if (listingActions) {
+  const btn     = listingActions.querySelector('[data-do]');
   const label   = btn.querySelector('span');
-  const cancel  = document.getElementById('adCancel');
-  const message = document.getElementById('adMessage');
+  const cancel  = document.getElementById('listingCancel');
+  const message = document.getElementById('listingMessage');
   const first   = label.textContent;
   let armed = false;
 
@@ -494,10 +494,10 @@ if (adActions) {
   };
   cancel.addEventListener('click', () => arm(false));
 
-  if (sessionStorage.getItem('adChanged') === adActions.dataset.slug) {
+  if (sessionStorage.getItem('listingChanged') === listingActions.dataset.slug) {
     message.textContent = 'Done. The public page can take a few minutes to catch up.';
   }
-  sessionStorage.removeItem('adChanged');
+  sessionStorage.removeItem('listingChanged');
 
   btn.addEventListener('click', async () => {
     message.textContent = '';
@@ -506,10 +506,10 @@ if (adActions) {
     btn.disabled = true;
     label.textContent = btn.dataset.busy;
     try {
-      const res = await fetch(`/ads/${adActions.dataset.slug}`, { method: btn.dataset.do });
+      const res = await fetch(`/listing/${listingActions.dataset.slug}`, { method: btn.dataset.do });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || data.detail || `Error ${res.status}`);
-      sessionStorage.setItem('adChanged', adActions.dataset.slug);
+      sessionStorage.setItem('listingChanged', listingActions.dataset.slug);
       location.reload();
     } catch (e) {
       message.textContent = e.message;

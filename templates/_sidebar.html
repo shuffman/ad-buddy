@@ -1,17 +1,18 @@
+{# No "ad-" class names, ids or addresses anywhere: ad blockers hide them. #}
 {% macro row(href, title, status, word, photo, sub, here) %}
 <li>
-  <a href="{{ href }}" class="ad-item {{ status }}{% if here %} here{% endif %}"{% if here %} aria-current="page"{% endif %}>
-    <span class="ad-thumb"><i class="bi bi-image"></i>{% if photo %}<img src="{{ photo }}" alt="" onload="this.previousElementSibling.remove()" onerror="this.remove()">{% endif %}</span>
-    <span class="ad-text">
-      <span class="ad-title">{{ title }}</span>
-      <span class="ad-state"><span class="dot"></span>{{ word }}{% if sub %}<span class="ad-price num">{{ sub }}</span>{% endif %}</span>
+  <a href="{{ href }}" class="listing-row {{ status }}{% if here %} here{% endif %}"{% if here %} aria-current="page"{% endif %}>
+    <span class="listing-thumb"><i class="bi bi-image"></i>{% if photo %}<img src="{{ photo }}" alt="" onload="this.previousElementSibling.remove()" onerror="this.remove()">{% endif %}</span>
+    <span class="listing-text">
+      <span class="listing-title">{{ title }}</span>
+      <span class="listing-state"><span class="dot"></span>{{ word }}{% if sub %}<span class="listing-price num">{{ sub }}</span>{% endif %}</span>
     </span>
   </a>
 </li>
 {% endmacro %}
 {% if drafts %}
 <h2 class="side-head">Drafts <span class="num">{{ drafts|length }}</span></h2>
-<ul class="ad-list">
+<ul class="listing-rows">
   {% for d in drafts %}{{ row('/result/' ~ d.id, d.title, 'draft', 'Draft', ('/image/' ~ d.id ~ '/0?small=1') if d.photo else '', '', d.id == current) }}{% endfor %}
 </ul>
 <p class="side-note">Drafts disappear about 30 minutes after you leave. Publish one to keep it.</p>
@@ -20,8 +21,8 @@
 {% set group = ads|selectattr('active', 'equalto', state)|list %}
 {% if group %}
 <h2 class="side-head">{{ word }} <span class="num">{{ group|length }}</span></h2>
-<ul class="ad-list">
-  {% for a in group %}{{ row('/ads/' ~ a.slug, a.title, word|lower, word, '/ad-photo/' ~ a.commit ~ '/' ~ a.slug ~ '/160', a.price, a.slug == current) }}{% endfor %}
+<ul class="listing-rows">
+  {% for a in group %}{{ row('/listing/' ~ a.slug, a.title, word|lower, word, '/listing-photo/' ~ a.commit ~ '/' ~ a.slug ~ '/160', a.price, a.slug == current) }}{% endfor %}
 </ul>
 {% endif %}
 {% endfor %}

@@ -849,7 +849,7 @@ body.workspace-page {
   scrollbar-width: thin;
 }
 
-.new-ad {
+.new-listing {
   display: flex;
   align-items: center;
   justify-content: center;
@@ -861,8 +861,8 @@ body.workspace-page {
   font-weight: 500;
   transition: border-color 0.12s;
 }
-.new-ad:hover { border-color: var(--c-accent); }
-.new-ad.here { border-color: var(--c-ink-3); }
+.new-listing:hover { border-color: var(--c-accent); }
+.new-listing.here { border-color: var(--c-ink-3); }
 
 .side-head {
   display: flex;
@@ -874,8 +874,8 @@ body.workspace-page {
 .side-head .num { color: var(--c-ink-3); font-weight: 400; }
 .side-note { margin: 0.75rem 0.5rem 0; color: var(--c-ink-2); font-size: var(--text-xs); line-height: 1.5; }
 
-.ad-list { list-style: none; }
-.ad-item {
+.listing-rows { list-style: none; }
+.listing-row {
   display: flex;
   gap: 0.75rem;
   align-items: center;
@@ -883,10 +883,10 @@ body.workspace-page {
   border-radius: 4px;
   transition: background 0.12s;
 }
-.ad-item:hover { background: var(--c-surface-2); }
-.ad-item.here { background: var(--c-surface-2); box-shadow: inset 2px 0 0 var(--c-ink); }
+.listing-row:hover { background: var(--c-surface-2); }
+.listing-row.here { background: var(--c-surface-2); box-shadow: inset 2px 0 0 var(--c-ink); }
 
-.ad-thumb {
+.listing-thumb {
   position: relative;
   flex: 0 0 64px;
   height: 48px;
@@ -897,10 +897,10 @@ body.workspace-page {
   background: var(--c-surface-2);
   color: var(--c-ink-3);
 }
-.ad-thumb img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.listing-thumb img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 
-.ad-text { min-width: 0; flex: 1; }
-.ad-title {
+.listing-text { min-width: 0; flex: 1; }
+.listing-title {
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
@@ -909,7 +909,7 @@ body.workspace-page {
   font-weight: 500;
   line-height: 1.3;
 }
-.ad-state {
+.listing-state {
   display: flex;
   align-items: center;
   gap: 0.4rem;
@@ -917,7 +917,7 @@ body.workspace-page {
   font-size: var(--text-xs);
   color: var(--c-ink-2);
 }
-.ad-price { margin-left: auto; }
+.listing-price { margin-left: auto; }
 
 /* Status reads by shape and lightness as well as the word:
    active = filled dot, draft = half-filled, inactive = hollow and faded. */
@@ -928,13 +928,13 @@ body.workspace-page {
   border: 1.5px solid currentColor;
   border-radius: 50%;
 }
-.active > .dot, .active .ad-state .dot { background: var(--c-ok); border-color: var(--c-ok); }
+.active > .dot, .active .listing-state .dot { background: var(--c-ok); border-color: var(--c-ok); }
 .draft .dot { background: linear-gradient(90deg, currentColor 50%, transparent 50%); }
-.ad-item.inactive .ad-title { color: var(--c-ink-2); font-weight: 400; }
-.ad-item.inactive .ad-state { color: var(--c-ink-3); }
-.ad-item.inactive .ad-thumb img { opacity: 0.4; filter: grayscale(1); }
+.listing-row.inactive .listing-title { color: var(--c-ink-2); font-weight: 400; }
+.listing-row.inactive .listing-state { color: var(--c-ink-3); }
+.listing-row.inactive .listing-thumb img { opacity: 0.4; filter: grayscale(1); }
 
-.ad-skeleton { height: 48px; margin: 1rem 0.5rem 0; border-radius: 4px; background: var(--c-surface-2); }
+.listing-skeleton { height: 48px; margin: 1rem 0.5rem 0; border-radius: 4px; background: var(--c-surface-2); }
 
 
 /* ── New ad: photos take the room, the rest sits beside them ── */
@@ -963,7 +963,7 @@ body.workspace-page {
 
 /* ── One ad ── */
 
-.ad-main {
+.listing-main {
   display: grid;
   grid-template-columns: minmax(0, 1.65fr) minmax(16rem, 1fr);
   gap: 2rem;
@@ -971,7 +971,7 @@ body.workspace-page {
   max-width: 1180px;
   padding: 2.5rem clamp(1rem, 4vw, 3.5rem) 3rem;
 }
-.ad-photo {
+.listing-photo {
   display: grid;
   place-items: center;
   min-height: 14rem;
@@ -979,10 +979,10 @@ body.workspace-page {
   overflow: hidden;
   background: var(--c-surface-2);
 }
-.ad-photo img { display: block; width: 100%; max-height: 76vh; object-fit: contain; }
-.ad-photo .no-photos { color: var(--c-ink-3); }
-.ad-photo.inactive img { opacity: 0.55; filter: grayscale(1); }
-.ad-detail h1 {
+.listing-photo img { display: block; width: 100%; max-height: 76vh; object-fit: contain; }
+.listing-photo .no-photos { color: var(--c-ink-3); }
+.listing-photo.inactive img { opacity: 0.55; filter: grayscale(1); }
+.listing-detail h1 {
   margin: 0.75rem 0 0.75rem;
   font-size: clamp(1.375rem, 2.2vw, 1.875rem);
   font-weight: 600;
@@ -990,10 +990,10 @@ body.workspace-page {
   line-height: 1.15;
   text-wrap: balance;
 }
-.ad-detail .ad-state { font-size: var(--text-sm); margin: 0; }
-.ad-asking { font-size: 1.125rem; margin-bottom: 0.75rem; }
-.ad-detail p { color: var(--c-ink-2); margin-bottom: 0.75rem; }
-.ad-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; margin: 1.25rem 0 0.75rem; }
+.listing-detail .listing-state { font-size: var(--text-sm); margin: 0; }
+.listing-asking { font-size: 1.125rem; margin-bottom: 0.75rem; }
+.listing-detail p { color: var(--c-ink-2); margin-bottom: 0.75rem; }
+.listing-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; margin: 1.25rem 0 0.75rem; }
 
 
 /* ── The editor beside the sidebar ── */
@@ -1006,7 +1006,7 @@ body.workspace-page .sidebar { position: static; height: auto; }
 
 @media (max-width: 1100px) {
   .shell { grid-template-columns: 16rem minmax(0, 1fr); }
-  .composer, .ad-main { grid-template-columns: minmax(0, 1fr); gap: 1.5rem; }
+  .composer, .listing-main { grid-template-columns: minmax(0, 1fr); gap: 1.5rem; }
   .composer .drop-zone-lg { min-height: 16rem; }
   body.workspace-page .shell { grid-template-columns: minmax(0, 1fr); }
   body.workspace-page .sidebar { display: none; }
@@ -1014,8 +1014,8 @@ body.workspace-page .sidebar { position: static; height: auto; }
 @media (max-width: 768px) {
   .shell { display: flex; flex-direction: column; }
   .sidebar { order: 2; position: static; height: auto; border-right: 0; border-top: 1px solid var(--c-rule); }
-  .sidebar .new-ad.here { display: none; }
-  .upload-main, .ad-main { padding-top: 1.5rem; }
+  .sidebar .new-listing.here { display: none; }
+  .upload-main, .listing-main { padding-top: 1.5rem; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition: none !important; }

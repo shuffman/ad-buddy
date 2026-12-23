@@ -4,6 +4,7 @@ import base64
 import io
 import json
 import os
+import re
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -209,27 +210,27 @@ def test_take_down_and_put_back(forsale):
     assert states() == {"car": True, "car-2": True}
 
     forsale.conflicts = 1   # someone else's commit lands first: retried
-    assert c.delete("/ads/car").json() == {"ok": True}
+    assert c.delete("/listing/car").json() == {"ok": True}
     assert len(forsale.commits) == 2
     assert set(forsale.files) == {"index.html", "css/style.css", "items/car-2/index.html"}
     assert states() == {"car": False, "car-2": True}
-    assert "Put back up" in c.get("/ads/car").text
-    assert c.delete("/ads/car").status_code == 404
+    assert "Put back up" in c.get("/listing/car").text
+    assert c.delete("/listing/car").status_code == 404
 
-    assert c.put("/ads/car").json() == {"ok": True}
+    assert c.put("/listing/car").json() == {"ok": True}
     assert states() == {"car": True, "car-2": True}
     assert {k: v for k, v in forsale.files.items() if k != "index.html"} == \
            {k: v for k, v in before.items() if k != "index.html"}
     assert forsale.files["index.html"].count('href="items/car/"') == 1
-    assert "Take down" in c.get("/ads/car").text
-    assert c.put("/ads/car").status_code == 404
-    assert c.put("/ads/Bad_name").status_code == 404
+    assert "Take down" in c.get("/listing/car").text
+    assert c.put("/listing/car").status_code == 404
+    assert c.put("/listing/Bad_name").status_code == 404
     assert len(forsale.commits) == 3
 
 
 def test_sidebar_shows_status_and_own_drafts(forsale):
     c = TestClient(main.app)
-    c.delete("/ads/car")
+    c.delete("/listing/car")
     draft = {"item_info": {}, "images": [], "published": False}
     main._results["mine"] = {**draft, "listing_text": "# My draft", "email": "dev@localhost"}
     main._results["theirs"] = {**draft, "listing_text": "# Not mine", "email": "x@y"}
@@ -245,8 +246,8 @@ def test_friends_cannot_see_or_change_published_ads(forsale, monkeypatch):
     monkeypatch.setattr(access, "is_admin", lambda e: False)
     c = TestClient(main.app)
     assert "car" not in c.get("/sidebar").text
-    for method, path in [("GET", "/ads/car"), ("DELETE", "/ads/car"), ("PUT", "/ads/car"),
-                         ("GET", f"/ad-photo/{'a' * 40}/car/160")]:
+    for method, path in [("GET", "/listing/car"), ("DELETE", "/listing/car"), ("PUT", "/listing/car"),
+                         ("GET", f"/listing-photo/{'a' * 40}/car/160")]:
         assert c.request(method, path).status_code == 403
     assert len(forsale.commits) == 1
 
@@ -255,3 +256,10 @@ def test_css_and_js_addresses_change_with_each_deploy():
     page = TestClient(main.app).get("/").text
     v = main.templates.env.globals["v"]
     assert f"/static/style.css?v={v}" in page and f"/static/app.js?v={v}" in page
+
+
+def test_nothing_is_named_like_an_advert():
+    """Ad blockers hide elements with names such as ad-item."""
+    names = " ".join(re.findall(r'(?:class|id)="([^"]*)"', "".join(
+        open(f"templates/{f}").read() for f in os.listdir("templates")))).split()
+    assert names and not [n for n in names if re.match(r"ads?([-_A-Z]|$)", n)]

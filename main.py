@@ -524,7 +524,7 @@ async def ads_index():
     return RedirectResponse("/")
 
 
-@app.get("/ads/{slug}", response_class=HTMLResponse)
+@app.get("/listing/{slug}", response_class=HTMLResponse)
 async def ad_page(request: Request, slug: str):
     _require_admin(request)
     _check_slug(slug)
@@ -532,10 +532,10 @@ async def ad_page(request: Request, slug: str):
     if not ad:
         raise HTTPException(status_code=404, detail="There is no ad with that name.")
     return templates.TemplateResponse(
-        "ad.html", {"request": request, "ad": ad, "current": slug}, headers={"Cache-Control": "no-store"})
+        "listing.html", {"request": request, "ad": ad, "current": slug}, headers={"Cache-Control": "no-store"})
 
 
-@app.get("/ad-photo/{commit}/{slug}/{width}")
+@app.get("/listing-photo/{commit}/{slug}/{width}")
 async def ad_photo(request: Request, commit: str, slug: str, width: int):
     _require_admin(request)
     _check_slug(slug)
@@ -557,12 +557,12 @@ async def ad_photo(request: Request, commit: str, slug: str, width: int):
 
 
 # DELETE and PUT, not POST: a browser will not send them from another site.
-@app.delete("/ads/{slug}")
+@app.delete("/listing/{slug}")
 async def delete_ad(request: Request, slug: str):
     return await _change_ad(request, slug, publisher.take_down, "That ad is already down.")
 
 
-@app.put("/ads/{slug}")
+@app.put("/listing/{slug}")
 async def restore_ad(request: Request, slug: str):
     return await _change_ad(request, slug, publisher.put_back, "That ad is already up, or no longer exists.")
 

@@ -7,28 +7,28 @@
 {% include "_header.html" %}
   <div class="shell">
 {% include "_aside.html" %}
-    <main class="ad-main">
-      <div class="ad-photo {{ '' if ad.active else 'inactive' }}">
+    <main class="listing-main">
+      <div class="listing-photo {{ '' if ad.active else 'inactive' }}">
         <span class="no-photos">This ad has no photo</span>
-        <img src="/ad-photo/{{ ad.commit }}/{{ ad.slug }}/1200" alt="{{ ad.title }}" onload="this.previousElementSibling.remove()" onerror="this.remove()">
+        <img src="/listing-photo/{{ ad.commit }}/{{ ad.slug }}/1200" alt="{{ ad.title }}" onload="this.previousElementSibling.remove()" onerror="this.remove()">
       </div>
-      <div class="ad-detail">
-        <div class="ad-state {{ 'active' if ad.active else 'inactive' }}"><span class="dot"></span>
+      <div class="listing-detail">
+        <div class="listing-state {{ 'active' if ad.active else 'inactive' }}"><span class="dot"></span>
           {{ 'Active: buyers can see this ad' if ad.active else 'Inactive: not on your public page' }}</div>
         <h1>{{ ad.title }}</h1>
-        <div class="ad-asking num">{{ ad.price or 'Contact for price' }}</div>
-        {% if ad.subtitle %}<p class="ad-sub">{{ ad.subtitle }}</p>{% endif %}
+        <div class="listing-asking num">{{ ad.price or 'Contact for price' }}</div>
+        {% if ad.subtitle %}<p class="listing-sub">{{ ad.subtitle }}</p>{% endif %}
         {% if ad.excerpt %}<p>{{ ad.excerpt }}</p>{% endif %}
-        <div class="ad-actions" id="adActions" data-slug="{{ ad.slug }}">
+        <div class="listing-actions" id="listingActions" data-slug="{{ ad.slug }}">
           {% if ad.active %}
           <a class="toolbar-btn primary" href="{{ ad.url }}" target="_blank" rel="noopener"><i class="bi bi-box-arrow-up-right"></i> Open public ad</a>
           <button type="button" class="toolbar-btn" data-do="DELETE" data-busy="Taking down…" data-confirm="Yes, take it down"><i class="bi bi-eye-slash"></i> <span>Take down</span></button>
           {% else %}
           <button type="button" class="toolbar-btn primary" data-do="PUT" data-busy="Putting back…" data-confirm="Yes, make it public"><i class="bi bi-eye"></i> <span>Put back up</span></button>
           {% endif %}
-          <button type="button" class="toolbar-btn hidden" id="adCancel">Cancel</button>
+          <button type="button" class="toolbar-btn hidden" id="listingCancel">Cancel</button>
         </div>
-        <p class="ad-message" id="adMessage" role="status"></p>
+        <p class="listing-message" id="listingMessage" role="status"></p>
       </div>
     </main>
   </div>
