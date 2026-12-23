@@ -3,6 +3,7 @@ import base64
 import io
 import json
 import os
+import re
 import uuid
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
@@ -21,7 +22,7 @@ load_dotenv()
 import access
 from gdrive import fetch_files_from_drive
 from image_processor import PRESETS, enhance_image, resize_for_analysis
-from publisher import make_slug, deploy_listing
+from publisher import deploy_listing, list_ads, make_slug, take_down
 from text_generator import analyze_item, generate_listing, refine_listing
 
 _executor = ThreadPoolExecutor(max_workers=4)
@@ -74,6 +75,7 @@ async def index(request: Request):
             "error": error,
             "remaining": remaining,
             "daily_limit": access.FRIEND_DAILY_LIMIT,
+            "show_ads": access.is_admin(request.state.email),
         },
     )
 
@@ -92,6 +94,7 @@ async def result_page(request: Request, result_id: str):
             "listing_text": data["listing_text"],
             "enhance_preset": data.get("enhance_preset", "standard"),
             "drive_error": data.get("drive_error"),
+            "show_ads": access.is_admin(request.state.email),
         },
     )
 
@@ -466,6 +469,41 @@ async def deploy(result_id: str, request: Request):
         return JSONResponse({"error": str(e)}, status_code=400)
     except Exception as e:
         return JSONResponse({"error": f"Deploy failed: {e}"}, status_code=500)
+
+
+# ── Live ads: only the owner sees them and can take them down ──────────────────
+
+def _require_admin(request: Request) -> None:
+    if not access.is_admin(request.state.email):
+        raise HTTPException(status_code=403, detail="Only the site owner can manage live ads.")
+
+
+@app.get("/ads", response_class=HTMLResponse)
+async def ads_page(request: Request):
+    _require_admin(request)
+    ads, error = [], ""
+    try:
+        ads = await list_ads()
+    except (httpx.HTTPError, ValueError) as e:
+        error = f"Could not read the forsale repo: {e}"
+    return templates.TemplateResponse(
+        "ads.html", {"request": request, "ads": ads, "error": error, "show_new_listing": True},
+    )
+
+
+# DELETE, not POST: a browser will not send it from another site.
+@app.delete("/ads/{slug}")
+async def delete_ad(request: Request, slug: str):
+    _require_admin(request)
+    if not re.fullmatch(r"[a-z0-9-]+", slug):
+        return JSONResponse({"error": "Not a valid ad name."}, status_code=400)
+    try:
+        found = await take_down(slug)
+    except Exception as e:
+        return JSONResponse({"error": f"Take down failed: {e}"}, status_code=502)
+    if not found:
+        return JSONResponse({"error": "That ad is already gone."}, status_code=404)
+    return JSONResponse({"ok": True})
 
 
 if __name__ == "__main__":

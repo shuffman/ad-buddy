@@ -459,3 +459,41 @@ if (typeof RAW_LISTING !== 'undefined') {
     }
   });
 }
+
+
+/* ════════════════════════════════════════
+   LIVE ADS PAGE
+   ════════════════════════════════════════ */
+document.querySelectorAll('.ad-row').forEach(row => {
+  const btn    = row.querySelector('.ad-takedown');
+  const label  = btn.querySelector('span');
+  const cancel = row.querySelector('.ad-cancel');
+  const status = row.querySelector('.ad-status');
+  let armed = false;
+
+  const arm = on => {
+    armed = on;
+    label.textContent = on ? 'Yes, take it down' : 'Take down';
+    cancel.classList.toggle('hidden', !on);
+  };
+  cancel.addEventListener('click', () => arm(false));
+
+  btn.addEventListener('click', async () => {
+    if (!armed) { status.textContent = ''; arm(true); return; }
+    arm(false);
+    btn.disabled = true;
+    label.textContent = 'Taking down…';
+    try {
+      const res = await fetch(`/ads/${row.dataset.slug}`, { method: 'DELETE' });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || data.detail || `error ${res.status}`);
+      row.classList.add('gone');
+      row.querySelector('.ad-actions').remove();
+      status.textContent = '✓ Taken down. The public page can take a few minutes to update.';
+    } catch (e) {
+      status.textContent = `⚠ ${e.message}`;
+      btn.disabled = false;
+      label.textContent = 'Take down';
+    }
+  });
+});

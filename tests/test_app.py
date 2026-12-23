@@ -1,6 +1,8 @@
 """python -m pytest tests  (needs requirements.txt; makes no network calls)"""
 import asyncio
+import base64
 import io
+import json
 import os
 import sys
 import time
@@ -18,6 +20,7 @@ from PIL import Image
 import access
 import gdrive
 import main
+import publisher
 
 
 @pytest.fixture
@@ -112,3 +115,90 @@ def test_drive_errors_never_show_the_key(monkeypatch, status):
             asyncio.run(gdrive.fetch_files_from_drive(url))
         assert "SECRETKEY" not in str(e.value)
     assert all("SECRETKEY" not in str(r.url) and r.headers["x-goog-api-key"] == "SECRETKEY" for r in seen)
+
+
+# ── Live ads ──────────────────────────────────────────────────────────────────
+
+class FakeGitHub:
+    """Just enough of GitHub's git API to take an ad down."""
+
+    def __init__(self, files, conflicts=0):
+        self.files, self.conflicts, self.commits, self.tree = files, conflicts, [], None
+
+    def __call__(self, req):
+        p, m = req.url.path.split("/forsale/")[1], req.method
+        body = json.loads(req.content) if req.content else {}
+        if p == "contents/index.html":
+            return httpx.Response(200, json={"content": self.b64("index.html"), "sha": "index.html"})
+        if p == "git/ref/heads/main":
+            return httpx.Response(200, json={"object": {"sha": "head"}})
+        if p == "git/commits/head":
+            return httpx.Response(200, json={"tree": {"sha": "base"}})
+        if p == "git/trees/base":
+            return httpx.Response(200, json={"truncated": False, "tree": [
+                {"path": f, "type": "blob", "sha": f} for f in self.files]})
+        if p.startswith("git/blobs/"):
+            return httpx.Response(200, json={"content": self.b64(p[len("git/blobs/"):])})
+        if (m, p) == ("POST", "git/trees"):
+            self.tree = body["tree"]
+            return httpx.Response(201, json={"sha": "tree2"})
+        if (m, p) == ("POST", "git/commits"):
+            return httpx.Response(201, json={"sha": "commit2"})
+        if (m, p) == ("PATCH", "git/refs/heads/main"):
+            assert not body.get("force")
+            if self.conflicts:
+                self.conflicts -= 1
+                return httpx.Response(422)
+            self.commits.append("commit2")
+            for c in self.tree:
+                if "content" in c:
+                    self.files[c["path"]] = c["content"]
+                else:
+                    del self.files[c["path"]]
+            return httpx.Response(200, json={})
+        raise AssertionError(f"unexpected {m} {p}")
+
+    def b64(self, path):
+        return base64.b64encode(self.files[path].encode()).decode()
+
+
+@pytest.fixture
+def forsale(monkeypatch):
+    def card(slug, title):
+        return publisher._render_index_card(slug, {"price": "5"}, f"# {title}")
+    marker = "<!-- Copy the block above to add more listings -->"
+    gh = FakeGitHub({
+        "index.html": f"<main>\n      {card('car', 'A & B')}\n\n      {card('car-2', 'Two')}\n\n      {marker}\n</main>",
+        "css/style.css": "x",
+        "items/car/index.html": "x", "items/car/images/hero.jpg": "x",
+        "items/car-2/index.html": "x",
+    })
+    monkeypatch.setenv("GITHUB_TOKEN", "t")
+    real = httpx.AsyncClient
+    monkeypatch.setattr(publisher.httpx, "AsyncClient",
+                        lambda **k: real(transport=httpx.MockTransport(gh), **k))
+    return gh
+
+
+def test_take_down_removes_only_that_ad_in_one_commit(forsale):
+    c = TestClient(main.app)
+    page = c.get("/ads").text
+    assert "A &amp; B" in page and "&amp;amp;" not in page and page.index("Two") < page.index("A &amp; B")
+    forsale.conflicts = 1   # someone else's commit lands first: retried
+    assert c.delete("/ads/car").json() == {"ok": True}
+    assert forsale.commits == ["commit2"]
+    assert set(forsale.files) == {"index.html", "css/style.css", "items/car-2/index.html"}
+    assert [a["slug"] for a in publisher.parse_cards(forsale.files["index.html"])] == ["car-2"]
+    assert "Copy the block above" in forsale.files["index.html"]
+    assert c.delete("/ads/car").status_code == 404
+    assert c.delete("/ads/Bad_name").status_code == 400
+    assert len(forsale.commits) == 1
+
+
+def test_friends_cannot_see_or_take_down_ads(forsale, monkeypatch):
+    monkeypatch.setattr(access, "is_admin", lambda e: False)
+    c = TestClient(main.app)
+    assert c.get("/ads").status_code == 403
+    assert c.delete("/ads/car").status_code == 403
+    assert "/ads" not in c.get("/").text
+    assert not forsale.commits

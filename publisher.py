@@ -3,6 +3,7 @@ Push a for-sale listing to the shuffman/forsale GitHub Pages repo via the Conten
 """
 
 import base64
+import html
 import os
 import re
 from datetime import datetime
@@ -12,6 +13,7 @@ import httpx
 
 GITHUB_API = "https://api.github.com"
 FORSALE_REPO = "shuffman/forsale"
+FORSALE_BRANCH = "main"
 PAGES_BASE = "https://shuffman.github.io/forsale"
 CONTACT_EMAIL = os.environ.get("CONTACT_EMAIL", "shuffman@gmail.com")
 
@@ -102,6 +104,88 @@ async def deploy_listing(
         await _update_root_index(client, slug, item_info, listing_text)
 
     return f"{PAGES_BASE}/items/{slug}/"
+
+
+# ── Live ads: list and take down ───────────────────────────────────────────────
+
+_CARD = re.compile(r'[ \t]*<a href="items/([a-z0-9-]+)/" class="listing-card">.*?</a>[ \t]*\n*', re.S)
+
+
+def parse_cards(index_html: str) -> list[dict]:
+    """The ads on the forsale index, newest first."""
+    ads = []
+    for m in _CARD.finditer(index_html):
+        def text(cls: str) -> str:
+            t = re.search(rf'class="{cls}">(.*?)</', m.group(0), re.S)
+            return html.unescape(t.group(1)).strip() if t else ""
+        ads.append({
+            "slug": m.group(1),
+            "title": text("card-title") or m.group(1),
+            "price": text("card-badge"),
+            "subtitle": text("card-subtitle"),
+            "url": f"{PAGES_BASE}/items/{m.group(1)}/",
+            "image": f"{PAGES_BASE}/items/{m.group(1)}/images/hero.jpg",
+        })
+    return ads[::-1]
+
+
+async def list_ads() -> list[dict]:
+    async with httpx.AsyncClient(headers=_gh_headers(), timeout=30) as client:
+        current, _ = await _get_file(client, "index.html")
+    return parse_cards(current or "")
+
+
+async def take_down(slug: str) -> bool:
+    """
+    Remove an ad's index card and its folder in one commit, so the site never
+    shows one without the other. Returns False if there was nothing to remove.
+    """
+    async with httpx.AsyncClient(headers=_gh_headers(), timeout=60) as client:
+        for attempt in range(3):
+            done = await _take_down_once(client, slug)
+            if done is not None:
+                return done
+    raise RuntimeError("the forsale repo kept changing; try again")
+
+
+async def _take_down_once(client: httpx.AsyncClient, slug: str) -> bool | None:
+    """True: removed. False: nothing there. None: another commit landed first."""
+    git = f"{GITHUB_API}/repos/{FORSALE_REPO}/git"
+
+    async def call(method: str, url: str, **kw) -> dict:
+        r = await client.request(method, url, **kw)
+        r.raise_for_status()
+        return r.json()
+
+    head = (await call("GET", f"{git}/ref/heads/{FORSALE_BRANCH}"))["object"]["sha"]
+    base = (await call("GET", f"{git}/commits/{head}"))["tree"]["sha"]
+    tree = await call("GET", f"{git}/trees/{base}", params={"recursive": "1"})
+    if tree.get("truncated"):
+        raise RuntimeError("the forsale repo is too large to list")
+    files = {f["path"]: f["sha"] for f in tree["tree"] if f["type"] == "blob"}
+
+    changes = [
+        {"path": p, "mode": "100644", "type": "blob", "sha": None}
+        for p in files if p.startswith(f"items/{slug}/")
+    ]
+    if "index.html" in files:
+        blob = await call("GET", f"{git}/blobs/{files['index.html']}")
+        index = base64.b64decode(blob["content"]).decode("utf-8")
+        updated = _CARD.sub(lambda m: "" if m.group(1) == slug else m.group(0), index)
+        if updated != index:
+            changes.append({"path": "index.html", "mode": "100644", "type": "blob", "content": updated})
+    if not changes:
+        return False
+
+    new_tree = await call("POST", f"{git}/trees", json={"base_tree": base, "tree": changes})
+    commit = await call("POST", f"{git}/commits", json={
+        "message": f"ad-buddy: take down {slug}", "tree": new_tree["sha"], "parents": [head],
+    })
+    r = await client.patch(f"{git}/refs/heads/{FORSALE_BRANCH}", json={"sha": commit["sha"]})
+    if r.status_code in (409, 422):   # not a fast-forward
+        return None
+    r.raise_for_status()
+    return True
 
 
 # ── Root index update ──────────────────────────────────────────────────────────
