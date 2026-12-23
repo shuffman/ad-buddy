@@ -2,6 +2,7 @@
 Push a for-sale listing to the shuffman/forsale GitHub Pages repo via the Contents API.
 """
 
+import asyncio
 import base64
 import html
 import os
@@ -105,13 +106,21 @@ async def deploy_listing(
     return f"{PAGES_BASE}/items/{slug}/"
 
 
-# ── Live ads: list and take down ───────────────────────────────────────────────
+# ── Your ads: list, take down, put back ───────────────────────────────────────
+#
+# forsale's git history is the record: an ad with a card on the index is active,
+# and one removed by a "take down" commit is inactive and can be restored from
+# that commit's parent.
 
 _CARD = re.compile(r'[ \t]*<a href="items/([a-z0-9-]+)/" class="listing-card">.*?</a>[ \t]*\n*', re.S)
+_INDEX_MARKER = "<!-- Copy the block above to add more listings -->"
+_TAKE_DOWN = "ad-buddy: take down "
+
+_history: dict[str, list[dict]] = {}   # commit → the ads on its index; never changes
 
 
 def parse_cards(index_html: str) -> list[dict]:
-    """The ads on the forsale index, newest first."""
+    """The ads on a forsale index page, newest first."""
     ads = []
     for m in _CARD.finditer(index_html):
         def text(cls: str) -> str:
@@ -122,69 +131,126 @@ def parse_cards(index_html: str) -> list[dict]:
             "title": text("card-title") or m.group(1),
             "price": text("card-badge"),
             "subtitle": text("card-subtitle"),
+            "excerpt": text("card-excerpt"),
             "url": f"{PAGES_BASE}/items/{m.group(1)}/",
-            "image": f"{PAGES_BASE}/items/{m.group(1)}/images/hero.jpg",
         })
     return ads[::-1]
 
 
+async def _call(client: httpx.AsyncClient, method: str, path: str, **kw):
+    r = await client.request(method, f"{GITHUB_API}/repos/{FORSALE_REPO}/{path}", **kw)
+    r.raise_for_status()
+    return r.json()
+
+
+async def _ads_at(client: httpx.AsyncClient, commit: str) -> list[dict]:
+    if commit not in _history:
+        data = await _call(client, "GET", "contents/index.html", params={"ref": commit})
+        _history[commit] = parse_cards(base64.b64decode(data["content"]).decode("utf-8"))
+    return _history[commit]
+
+
 async def list_ads() -> list[dict]:
+    """Active ads, then inactive ones, each with the commit that holds its files."""
     async with httpx.AsyncClient(headers=_gh_headers(), timeout=30) as client:
-        current, _ = await _get_file(client, "index.html")
-    return parse_cards(current or "")
+        ref, log = await asyncio.gather(
+            _call(client, "GET", f"git/ref/heads/{FORSALE_BRANCH}"),
+            _call(client, "GET", "commits",
+                  params={"sha": FORSALE_BRANCH, "path": "index.html", "per_page": 100}),
+        )
+        head = ref["object"]["sha"]
+        ads = [{**ad, "active": True, "commit": head} for ad in await _ads_at(client, head)]
+        seen = {ad["slug"] for ad in ads}
+        for c in log:   # newest first
+            subject = c["commit"]["message"].split("\n")[0]
+            slug = subject.removeprefix(_TAKE_DOWN)
+            if slug == subject or slug in seen or not c["parents"]:
+                continue
+            parent = c["parents"][0]["sha"]
+            ad = next((a for a in await _ads_at(client, parent) if a["slug"] == slug), None)
+            if ad:
+                seen.add(slug)
+                ads.append({**ad, "active": False, "commit": parent})
+    return ads
+
+
+async def fetch_photo(commit: str, slug: str) -> bytes | None:
+    """An ad's main photo as of a commit, or None if it has none."""
+    async with httpx.AsyncClient(timeout=30) as client:
+        r = await client.get(
+            f"https://raw.githubusercontent.com/{FORSALE_REPO}/{commit}/items/{slug}/images/hero.jpg")
+    if r.status_code == 404:
+        return None
+    r.raise_for_status()
+    return r.content
 
 
 async def take_down(slug: str) -> bool:
     """
-    Remove an ad's index card and its folder in one commit, so the site never
-    shows one without the other. Returns False if there was nothing to remove.
+    Remove an ad's card and its folder in one commit, so the site never shows
+    one without the other. Returns False if there was nothing to remove.
     """
+    def change(files: dict, index: str) -> list[dict]:
+        out = [_entry(p, sha=None) for p in files if p.startswith(f"items/{slug}/")]
+        updated = _CARD.sub(lambda m: "" if m.group(1) == slug else m.group(0), index)
+        if updated != index:
+            out.append(_entry("index.html", content=updated))
+        return out
+
     async with httpx.AsyncClient(headers=_gh_headers(), timeout=60) as client:
-        for attempt in range(3):
-            done = await _take_down_once(client, slug)
-            if done is not None:
-                return done
-    raise RuntimeError("the forsale repo kept changing; try again")
+        return await _commit(client, f"{_TAKE_DOWN}{slug}", change)
 
 
-async def _take_down_once(client: httpx.AsyncClient, slug: str) -> bool | None:
-    """True: removed. False: nothing there. None: another commit landed first."""
-    git = f"{GITHUB_API}/repos/{FORSALE_REPO}/git"
+async def put_back(slug: str) -> bool:
+    """Restore an ad that was taken down. Returns False if there is none to restore."""
+    ad = next((a for a in await list_ads() if a["slug"] == slug and not a["active"]), None)
+    if not ad:
+        return False
+    async with httpx.AsyncClient(headers=_gh_headers(), timeout=60) as client:
+        old_files, old_index = await _snapshot(client, ad["commit"])
+        card = next(m.group(0) for m in _CARD.finditer(old_index) if m.group(1) == slug).strip()
 
-    async def call(method: str, url: str, **kw) -> dict:
-        r = await client.request(method, url, **kw)
-        r.raise_for_status()
-        return r.json()
+        def change(files: dict, index: str) -> list[dict]:
+            if f'href="items/{slug}/"' in index:
+                return []
+            return [_entry(p, sha=sha) for p, sha in old_files.items() if p.startswith(f"items/{slug}/")] \
+                + [_entry("index.html", content=_add_card(index, card))]
 
-    head = (await call("GET", f"{git}/ref/heads/{FORSALE_BRANCH}"))["object"]["sha"]
-    base = (await call("GET", f"{git}/commits/{head}"))["tree"]["sha"]
-    tree = await call("GET", f"{git}/trees/{base}", params={"recursive": "1"})
+        return await _commit(client, f"ad-buddy: put back {slug}", change)
+
+
+def _entry(path: str, **what) -> dict:
+    return {"path": path, "mode": "100644", "type": "blob", **what}
+
+
+async def _snapshot(client: httpx.AsyncClient, commit: str) -> tuple[dict, str]:
+    """A commit's files ({path: blob sha}) and the text of its index page."""
+    tree = await _call(client, "GET", f"git/trees/{commit}", params={"recursive": "1"})
     if tree.get("truncated"):
         raise RuntimeError("the forsale repo is too large to list")
     files = {f["path"]: f["sha"] for f in tree["tree"] if f["type"] == "blob"}
+    blob = await _call(client, "GET", f"git/blobs/{files['index.html']}")
+    return files, base64.b64decode(blob["content"]).decode("utf-8")
 
-    changes = [
-        {"path": p, "mode": "100644", "type": "blob", "sha": None}
-        for p in files if p.startswith(f"items/{slug}/")
-    ]
-    if "index.html" in files:
-        blob = await call("GET", f"{git}/blobs/{files['index.html']}")
-        index = base64.b64decode(blob["content"]).decode("utf-8")
-        updated = _CARD.sub(lambda m: "" if m.group(1) == slug else m.group(0), index)
-        if updated != index:
-            changes.append({"path": "index.html", "mode": "100644", "type": "blob", "content": updated})
-    if not changes:
-        return False
 
-    new_tree = await call("POST", f"{git}/trees", json={"base_tree": base, "tree": changes})
-    commit = await call("POST", f"{git}/commits", json={
-        "message": f"ad-buddy: take down {slug}", "tree": new_tree["sha"], "parents": [head],
-    })
-    r = await client.patch(f"{git}/refs/heads/{FORSALE_BRANCH}", json={"sha": commit["sha"]})
-    if r.status_code in (409, 422):   # not a fast-forward
-        return None
-    r.raise_for_status()
-    return True
+async def _commit(client: httpx.AsyncClient, message: str, change) -> bool:
+    """Commit change(files, index) on top of the branch; False if it had nothing to do."""
+    for _ in range(3):
+        head = (await _call(client, "GET", f"git/ref/heads/{FORSALE_BRANCH}"))["object"]["sha"]
+        entries = change(*await _snapshot(client, head))
+        if not entries:
+            return False
+        base = (await _call(client, "GET", f"git/commits/{head}"))["tree"]["sha"]
+        tree = await _call(client, "POST", "git/trees", json={"base_tree": base, "tree": entries})
+        new = await _call(client, "POST", "git/commits",
+                          json={"message": message, "tree": tree["sha"], "parents": [head]})
+        try:
+            await _call(client, "PATCH", f"git/refs/heads/{FORSALE_BRANCH}", json={"sha": new["sha"]})
+            return True
+        except httpx.HTTPStatusError as e:
+            if e.response.status_code not in (409, 422):   # another commit landed first: try again
+                raise
+    raise RuntimeError("the forsale repo kept changing; try again")
 
 
 # ── Root index update ──────────────────────────────────────────────────────────
@@ -204,16 +270,14 @@ async def _update_root_index(
         return
 
     card = _render_index_card(slug, item_info, listing_text)
-    marker = "<!-- Copy the block above to add more listings -->"
-    if marker in current:
-        updated = current.replace(marker, f"{card}\n\n      {marker}")
-    else:
-        updated = current.replace(
-            "</div>\n  </main>",
-            f"      {card}\n\n    </div>\n  </main>",
-        )
-
+    updated = _add_card(current, card)
     await _put_file(client, "index.html", updated.encode(), f"ad-buddy: add {slug} to index")
+
+
+def _add_card(index: str, card: str) -> str:
+    if _INDEX_MARKER in index:
+        return index.replace(_INDEX_MARKER, f"{card}\n\n      {_INDEX_MARKER}")
+    return index.replace("</div>\n  </main>", f"      {card}\n\n    </div>\n  </main>")
 
 
 def _render_index_card(slug: str, item_info: dict, listing_text: str) -> str:

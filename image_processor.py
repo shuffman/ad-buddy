@@ -52,6 +52,14 @@ def enhance_image(image_bytes: bytes, preset: str = "standard") -> bytes:
     return out.getvalue()
 
 
+def thumbnail(image_bytes: bytes, width: int) -> bytes:
+    img = _normalize(Image.open(io.BytesIO(image_bytes)))
+    img.thumbnail((width, width * 2), Image.LANCZOS)
+    out = io.BytesIO()
+    img.save(out, format="JPEG", quality=84, optimize=True)
+    return out.getvalue()
+
+
 def resize_for_analysis(image_bytes: bytes) -> bytes:
     img = Image.open(io.BytesIO(image_bytes))
     img = _normalize(img)

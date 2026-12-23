@@ -3,10 +3,12 @@
 <head>
 {% include "_head.html" %}
 </head>
-<body class="upload-page">
+<body>
 
 {% include "_header.html" %}
 
+  <div class="shell">
+{% include "_aside.html" %}
   <main class="upload-main">
 
     <h1 class="upload-headline">What are you selling?</h1>
@@ -27,8 +29,9 @@
     <div class="upload-error"><i class="bi bi-exclamation-circle"></i><span>Add at least one photo or document before continuing.</span></div>
     {% endif %}
 
-    <form id="uploadForm" action="/process" method="post" enctype="multipart/form-data">
+    <form id="uploadForm" action="/process" method="post" enctype="multipart/form-data" class="composer">
 
+      <div class="composer-photos">
       <span class="label field-label">Photos &amp; documents</span>
       <div id="dropZone" class="drop-zone-lg">
         <input type="file" id="fileInput" name="images" multiple accept="image/*,.pdf" class="hidden">
@@ -47,10 +50,13 @@
         <button type="button" id="clearBtn">Clear all</button>
       </div>
 
+      </div>
+      <div class="composer-rest">
+      <label class="label field-label" for="gdriveUrl">Google Drive</label>
       <div class="drive-row">
         <i class="bi bi-google"></i>
         <input type="url" name="gdrive_url" id="gdriveUrl"
-               placeholder="Or paste a Google Drive folder link…">
+               placeholder="Or paste a folder link">
       </div>
 
       <label class="label field-label" for="extraInfo">Notes</label>
@@ -59,11 +65,13 @@
                 rows="3"></textarea>
 
       <button type="submit" class="btn-create" id="submitBtn">
-        Create listing <i class="bi bi-arrow-right"></i>
+        Create ad
       </button>
+      </div>
 
     </form>
   </main>
+  </div>
 
   <!-- Processing overlay -->
   <div id="processingOverlay" class="processing-overlay hidden">
@@ -76,6 +84,6 @@
     </div>
   </div>
 
-  <script src="/static/app.js"></script>
+  <script src="/static/app.js?v={{ v }}"></script>
 </body>
 </html>

@@ -1,0 +1,6 @@
+    <aside class="sidebar" aria-label="Your ads">
+      <a href="/" class="new-ad{% if not current %} here{% endif %}"{% if not current %} aria-current="page"{% endif %}><i class="bi bi-plus-lg"></i> New ad</a>
+      <div id="adList" data-current="{{ current or '' }}">
+        <div class="ad-skeleton"></div><div class="ad-skeleton"></div><div class="ad-skeleton"></div>
+      </div>
+    </aside>

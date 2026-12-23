@@ -262,7 +262,7 @@ if (typeof RAW_LISTING !== 'undefined') {
     bar.className = 'drive-error-bar';
     bar.innerHTML = '<i class="bi bi-exclamation-circle"></i><span>This ad has expired on the server, '
       + 'so it can no longer be published or downloaded. Copy the text now if you want to keep it.</span>';
-    document.querySelector('.workspace').before(bar);
+    document.querySelector('.shell').before(bar);
   }
 
   // ── Gallery navigation ──
@@ -449,6 +449,7 @@ if (typeof RAW_LISTING !== 'undefined') {
       }
       btn.innerHTML = '<i class="bi bi-check2"></i> Published';
       btn.classList.add('success');
+      loadSidebar();
     } catch (e) {
       if (status) {
         status.className = 'publish-status error';
@@ -462,38 +463,58 @@ if (typeof RAW_LISTING !== 'undefined') {
 
 
 /* ════════════════════════════════════════
-   LIVE ADS PAGE
+   YOUR ADS: sidebar and one ad's page
    ════════════════════════════════════════ */
-document.querySelectorAll('.ad-row').forEach(row => {
-  const btn    = row.querySelector('.ad-takedown');
-  const label  = btn.querySelector('span');
-  const cancel = row.querySelector('.ad-cancel');
-  const status = row.querySelector('.ad-status');
+async function loadSidebar() {
+  const list = document.getElementById('adList');
+  if (!list) return;
+  try {
+    const res = await fetch(`/sidebar?current=${encodeURIComponent(list.dataset.current)}`);
+    if (!res.ok) throw new Error(res.status);
+    list.innerHTML = await res.text();
+  } catch {
+    list.innerHTML = '<p class="side-note">Your ads could not be loaded. Reload to try again.</p>';
+  }
+}
+loadSidebar();
+
+const adActions = document.getElementById('adActions');
+if (adActions) {
+  const btn     = adActions.querySelector('[data-do]');
+  const label   = btn.querySelector('span');
+  const cancel  = document.getElementById('adCancel');
+  const message = document.getElementById('adMessage');
+  const first   = label.textContent;
   let armed = false;
 
   const arm = on => {
     armed = on;
-    label.textContent = on ? 'Yes, take it down' : 'Take down';
+    label.textContent = on ? btn.dataset.confirm : first;
     cancel.classList.toggle('hidden', !on);
   };
   cancel.addEventListener('click', () => arm(false));
 
+  if (sessionStorage.getItem('adChanged') === adActions.dataset.slug) {
+    message.textContent = 'Done. The public page can take a few minutes to catch up.';
+  }
+  sessionStorage.removeItem('adChanged');
+
   btn.addEventListener('click', async () => {
-    if (!armed) { status.textContent = ''; arm(true); return; }
+    message.textContent = '';
+    if (!armed) { arm(true); return; }
     arm(false);
     btn.disabled = true;
-    label.textContent = 'Taking down…';
+    label.textContent = btn.dataset.busy;
     try {
-      const res = await fetch(`/ads/${row.dataset.slug}`, { method: 'DELETE' });
+      const res = await fetch(`/ads/${adActions.dataset.slug}`, { method: btn.dataset.do });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.error || data.detail || `error ${res.status}`);
-      row.classList.add('gone');
-      row.querySelector('.ad-actions').remove();
-      status.textContent = '✓ Taken down. The public page can take a few minutes to update.';
+      if (!res.ok) throw new Error(data.error || data.detail || `Error ${res.status}`);
+      sessionStorage.setItem('adChanged', adActions.dataset.slug);
+      location.reload();
     } catch (e) {
-      status.textContent = `⚠ ${e.message}`;
+      message.textContent = e.message;
       btn.disabled = false;
-      label.textContent = 'Take down';
+      label.textContent = first;
     }
   });
-});
+}

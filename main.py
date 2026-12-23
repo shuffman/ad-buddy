@@ -4,6 +4,7 @@ import io
 import json
 import os
 import re
+import time
 import uuid
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
@@ -13,7 +14,7 @@ from typing import List, Optional
 import httpx
 from dotenv import load_dotenv
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, StreamingResponse
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
@@ -21,8 +22,9 @@ load_dotenv()
 
 import access
 from gdrive import fetch_files_from_drive
-from image_processor import PRESETS, enhance_image, resize_for_analysis
-from publisher import deploy_listing, list_ads, make_slug, take_down
+from image_processor import PRESETS, enhance_image, resize_for_analysis, thumbnail
+import publisher
+from publisher import deploy_listing, make_slug
 from text_generator import analyze_item, generate_listing, refine_listing
 
 _executor = ThreadPoolExecutor(max_workers=4)
@@ -39,6 +41,8 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="adbuddy", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory="static"), name="static")
 templates = Jinja2Templates(directory="templates")
+# In every CSS and JS address, so a browser never uses a file from an older deploy.
+templates.env.globals["v"] = os.environ.get("COMMIT") or str(int(time.time()))
 
 
 # ── Auth: every route except /healthz needs a valid Cloudflare Access token ────
@@ -75,7 +79,6 @@ async def index(request: Request):
             "error": error,
             "remaining": remaining,
             "daily_limit": access.FRIEND_DAILY_LIMIT,
-            "show_ads": access.is_admin(request.state.email),
         },
     )
 
@@ -94,7 +97,6 @@ async def result_page(request: Request, result_id: str):
             "listing_text": data["listing_text"],
             "enhance_preset": data.get("enhance_preset", "standard"),
             "drive_error": data.get("drive_error"),
-            "show_ads": access.is_admin(request.state.email),
         },
     )
 
@@ -263,6 +265,8 @@ async def _run_job(
             "listing_text": listing_text,
             "enhance_preset": "standard",
             "drive_error": job.get("drive_error"),
+            "email": email,
+            "published": False,
         }
 
         job.update({"step": "done", "detail": "Done!", "progress": 100, "result_id": result_id})
@@ -385,10 +389,13 @@ async def enhance_preset(result_id: str, preset: str):
 # ── Serve images ───────────────────────────────────────────────────────────────
 
 @app.get("/image/{result_id}/{index}")
-async def serve_image(result_id: str, index: int):
+async def serve_image(result_id: str, index: int, small: bool = False):
     data = _results.get(result_id)
     if not data or index < 0 or index >= len(data["images"]):
         raise HTTPException(status_code=404)
+    if small:
+        return Response(await asyncio.to_thread(thumbnail, data["images"][index], 160),
+                        media_type="image/jpeg", headers={"Cache-Control": "no-store"})
     return StreamingResponse(
         io.BytesIO(data["images"][index]),
         media_type="image/jpeg",
@@ -464,6 +471,7 @@ async def deploy(result_id: str, request: Request):
             listing_text=listing_text,
             listing_html=listing_html,
         )
+        data["published"] = True
         return JSONResponse({"url": url})
     except ValueError as e:
         return JSONResponse({"error": str(e)}, status_code=400)
@@ -471,38 +479,103 @@ async def deploy(result_id: str, request: Request):
         return JSONResponse({"error": f"Deploy failed: {e}"}, status_code=500)
 
 
-# ── Live ads: only the owner sees them and can take them down ──────────────────
+# ── Your ads: the sidebar, one ad's page, take down and put back ──────────────
+#
+# Published ads belong to the site owner, so only admins see and change them.
+# Friends see their own drafts.
+
+_photos: dict[tuple[str, str, int], bytes] = {}   # (commit, slug, width) → JPEG
+_PHOTO_WIDTHS = (160, 1200)
+
 
 def _require_admin(request: Request) -> None:
     if not access.is_admin(request.state.email):
-        raise HTTPException(status_code=403, detail="Only the site owner can manage live ads.")
+        raise HTTPException(status_code=403, detail="Only the site owner can manage published ads.")
 
 
-@app.get("/ads", response_class=HTMLResponse)
-async def ads_page(request: Request):
-    _require_admin(request)
-    ads, error = [], ""
-    try:
-        ads = await list_ads()
-    except (httpx.HTTPError, ValueError) as e:
-        error = f"Could not read the forsale repo: {e}"
+def _check_slug(slug: str) -> None:
+    if not re.fullmatch(r"[a-z0-9-]+", slug):
+        raise HTTPException(status_code=404)
+
+
+@app.get("/sidebar", response_class=HTMLResponse)
+async def sidebar(request: Request, current: str = ""):
+    email = request.state.email
+    drafts = [
+        {"id": rid, "title": publisher._title(d["item_info"], d["listing_text"]), "photo": bool(d["images"])}
+        for rid, d in reversed(_results.items())
+        if d.get("email") == email and not d.get("published")
+    ]
+    ads, error = [], False
+    if access.is_admin(email):
+        try:
+            ads = await publisher.list_ads()
+        except (httpx.HTTPError, ValueError):
+            error = True
     return templates.TemplateResponse(
-        "ads.html", {"request": request, "ads": ads, "error": error, "show_new_listing": True},
+        "_sidebar.html",
+        {"request": request, "drafts": drafts, "ads": ads, "error": error, "current": current},
+        headers={"Cache-Control": "no-store"},
     )
 
 
-# DELETE, not POST: a browser will not send it from another site.
+@app.get("/ads")
+async def ads_index():
+    return RedirectResponse("/")
+
+
+@app.get("/ads/{slug}", response_class=HTMLResponse)
+async def ad_page(request: Request, slug: str):
+    _require_admin(request)
+    _check_slug(slug)
+    ad = next((a for a in await publisher.list_ads() if a["slug"] == slug), None)
+    if not ad:
+        raise HTTPException(status_code=404, detail="There is no ad with that name.")
+    return templates.TemplateResponse(
+        "ad.html", {"request": request, "ad": ad, "current": slug}, headers={"Cache-Control": "no-store"})
+
+
+@app.get("/ad-photo/{commit}/{slug}/{width}")
+async def ad_photo(request: Request, commit: str, slug: str, width: int):
+    _require_admin(request)
+    _check_slug(slug)
+    if not re.fullmatch(r"[0-9a-f]{40}", commit) or width not in _PHOTO_WIDTHS:
+        raise HTTPException(status_code=404)
+    key = (commit, slug, width)
+    if key not in _photos:
+        try:
+            raw = await publisher.fetch_photo(commit, slug)
+        except httpx.HTTPError:
+            raise HTTPException(status_code=502)
+        if raw is None:
+            raise HTTPException(status_code=404)
+        if len(_photos) >= 200:
+            _photos.pop(next(iter(_photos)))
+        _photos[key] = await asyncio.to_thread(thumbnail, raw, width)
+    return Response(_photos[key], media_type="image/jpeg",
+                    headers={"Cache-Control": "private, max-age=31536000, immutable"})
+
+
+# DELETE and PUT, not POST: a browser will not send them from another site.
 @app.delete("/ads/{slug}")
 async def delete_ad(request: Request, slug: str):
+    return await _change_ad(request, slug, publisher.take_down, "That ad is already down.")
+
+
+@app.put("/ads/{slug}")
+async def restore_ad(request: Request, slug: str):
+    return await _change_ad(request, slug, publisher.put_back, "That ad is already up, or no longer exists.")
+
+
+async def _change_ad(request: Request, slug: str, change, nothing: str):
     _require_admin(request)
-    if not re.fullmatch(r"[a-z0-9-]+", slug):
-        return JSONResponse({"error": "Not a valid ad name."}, status_code=400)
+    _check_slug(slug)
     try:
-        found = await take_down(slug)
+        done = await change(slug)
     except Exception as e:
-        return JSONResponse({"error": f"Take down failed: {e}"}, status_code=502)
-    if not found:
-        return JSONResponse({"error": "That ad is already gone."}, status_code=404)
+        return JSONResponse({"error": f"GitHub did not accept the change: {e}"}, status_code=502)
+    if not done:
+        return JSONResponse({"error": nothing}, status_code=404)
     return JSONResponse({"ok": True})
 
 

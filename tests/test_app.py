@@ -117,88 +117,141 @@ def test_drive_errors_never_show_the_key(monkeypatch, status):
     assert all("SECRETKEY" not in str(r.url) and r.headers["x-goog-api-key"] == "SECRETKEY" for r in seen)
 
 
-# ── Live ads ──────────────────────────────────────────────────────────────────
+# ── Your ads ──────────────────────────────────────────────────────────────────
 
 class FakeGitHub:
-    """Just enough of GitHub's git API to take an ad down."""
+    """Just enough of GitHub's API: commits are full copies of the files."""
 
-    def __init__(self, files, conflicts=0):
-        self.files, self.conflicts, self.commits, self.tree = files, conflicts, [], None
+    def __init__(self, files):
+        self.commits = [("c0", "start", files)]
+        self.conflicts, self.new_tree, self.pending = 0, None, None
+
+    def at(self, sha):
+        return next(f for c, _, f in self.commits if c == sha)
+
+    @property
+    def files(self):
+        return self.commits[-1][2]
 
     def __call__(self, req):
         p, m = req.url.path.split("/forsale/")[1], req.method
         body = json.loads(req.content) if req.content else {}
+        head = self.commits[-1][0]
         if p == "contents/index.html":
-            return httpx.Response(200, json={"content": self.b64("index.html"), "sha": "index.html"})
-        if p == "git/ref/heads/main":
-            return httpx.Response(200, json={"object": {"sha": "head"}})
-        if p == "git/commits/head":
-            return httpx.Response(200, json={"tree": {"sha": "base"}})
-        if p == "git/trees/base":
-            return httpx.Response(200, json={"truncated": False, "tree": [
-                {"path": f, "type": "blob", "sha": f} for f in self.files]})
+            return self.ok({"content": self.b64(self.at(req.url.params["ref"])["index.html"])})
+        if p == "commits":
+            shas = [c for c, _, _ in self.commits]
+            return self.ok([{"sha": c, "commit": {"message": msg}, "parents": [{"sha": shas[i - 1]}] if i else []}
+                            for i, (c, msg, _) in enumerate(self.commits)][::-1])
+        if (m, p) == ("GET", "git/ref/heads/main"):
+            return self.ok({"object": {"sha": head}})
+        if m == "GET" and p.startswith("git/commits/"):
+            return self.ok({"tree": {"sha": p.split("/")[-1]}})
+        if m == "GET" and p.startswith("git/trees/"):   # a blob's sha here is its content
+            return self.ok({"tree": [{"path": f, "type": "blob", "sha": self.b64(v)}
+                                     for f, v in self.at(p.split("/")[-1]).items()]})
         if p.startswith("git/blobs/"):
-            return httpx.Response(200, json={"content": self.b64(p[len("git/blobs/"):])})
+            return self.ok({"content": p[len("git/blobs/"):]})
         if (m, p) == ("POST", "git/trees"):
-            self.tree = body["tree"]
-            return httpx.Response(201, json={"sha": "tree2"})
+            self.new_tree = dict(self.at(body["base_tree"]))
+            for e in body["tree"]:
+                if "content" in e:
+                    self.new_tree[e["path"]] = e["content"]
+                elif e["sha"] is None:
+                    del self.new_tree[e["path"]]
+                else:
+                    self.new_tree[e["path"]] = base64.b64decode(e["sha"]).decode()
+            return self.ok({"sha": "tree"})
         if (m, p) == ("POST", "git/commits"):
-            return httpx.Response(201, json={"sha": "commit2"})
+            assert body["parents"] == [head]
+            self.pending = body["message"]
+            return self.ok({"sha": "new"})
         if (m, p) == ("PATCH", "git/refs/heads/main"):
             assert not body.get("force")
             if self.conflicts:
                 self.conflicts -= 1
                 return httpx.Response(422)
-            self.commits.append("commit2")
-            for c in self.tree:
-                if "content" in c:
-                    self.files[c["path"]] = c["content"]
-                else:
-                    del self.files[c["path"]]
-            return httpx.Response(200, json={})
+            self.commits.append((f"c{len(self.commits)}", self.pending, self.new_tree))
+            return self.ok({})
         raise AssertionError(f"unexpected {m} {p}")
 
-    def b64(self, path):
-        return base64.b64encode(self.files[path].encode()).decode()
+    ok = staticmethod(lambda data: httpx.Response(200, json=data))
+    b64 = staticmethod(lambda text: base64.b64encode(text.encode()).decode())
 
 
 @pytest.fixture
 def forsale(monkeypatch):
     def card(slug, title):
         return publisher._render_index_card(slug, {"price": "5"}, f"# {title}")
-    marker = "<!-- Copy the block above to add more listings -->"
     gh = FakeGitHub({
-        "index.html": f"<main>\n      {card('car', 'A & B')}\n\n      {card('car-2', 'Two')}\n\n      {marker}\n</main>",
+        "index.html": f"<main>\n      {card('car', 'A & B')}\n\n      {card('car-2', 'Two')}\n\n"
+                      f"      {publisher._INDEX_MARKER}\n</main>",
         "css/style.css": "x",
-        "items/car/index.html": "x", "items/car/images/hero.jpg": "x",
+        "items/car/index.html": "page", "items/car/images/hero.jpg": "photo",
         "items/car-2/index.html": "x",
     })
     monkeypatch.setenv("GITHUB_TOKEN", "t")
+    publisher._history.clear()
+    main._results.clear()
     real = httpx.AsyncClient
     monkeypatch.setattr(publisher.httpx, "AsyncClient",
                         lambda **k: real(transport=httpx.MockTransport(gh), **k))
     return gh
 
 
-def test_take_down_removes_only_that_ad_in_one_commit(forsale):
+def states():
+    return {a["slug"]: a["active"] for a in asyncio.run(publisher.list_ads())}
+
+
+def test_take_down_and_put_back(forsale):
     c = TestClient(main.app)
-    page = c.get("/ads").text
-    assert "A &amp; B" in page and "&amp;amp;" not in page and page.index("Two") < page.index("A &amp; B")
+    before = dict(forsale.files)
+    assert states() == {"car": True, "car-2": True}
+
     forsale.conflicts = 1   # someone else's commit lands first: retried
     assert c.delete("/ads/car").json() == {"ok": True}
-    assert forsale.commits == ["commit2"]
+    assert len(forsale.commits) == 2
     assert set(forsale.files) == {"index.html", "css/style.css", "items/car-2/index.html"}
-    assert [a["slug"] for a in publisher.parse_cards(forsale.files["index.html"])] == ["car-2"]
-    assert "Copy the block above" in forsale.files["index.html"]
+    assert states() == {"car": False, "car-2": True}
+    assert "Put back up" in c.get("/ads/car").text
     assert c.delete("/ads/car").status_code == 404
-    assert c.delete("/ads/Bad_name").status_code == 400
+
+    assert c.put("/ads/car").json() == {"ok": True}
+    assert states() == {"car": True, "car-2": True}
+    assert {k: v for k, v in forsale.files.items() if k != "index.html"} == \
+           {k: v for k, v in before.items() if k != "index.html"}
+    assert forsale.files["index.html"].count('href="items/car/"') == 1
+    assert "Take down" in c.get("/ads/car").text
+    assert c.put("/ads/car").status_code == 404
+    assert c.put("/ads/Bad_name").status_code == 404
+    assert len(forsale.commits) == 3
+
+
+def test_sidebar_shows_status_and_own_drafts(forsale):
+    c = TestClient(main.app)
+    c.delete("/ads/car")
+    draft = {"item_info": {}, "images": [], "published": False}
+    main._results["mine"] = {**draft, "listing_text": "# My draft", "email": "dev@localhost"}
+    main._results["theirs"] = {**draft, "listing_text": "# Not mine", "email": "x@y"}
+    main._results["done"] = {**draft, "listing_text": "# Published one", "email": "dev@localhost", "published": True}
+    page = c.get("/sidebar?current=car").text
+    assert "My draft" in page and "Not mine" not in page and "Published one" not in page
+    assert page.index("Drafts") < page.index("Active") < page.index("Two") < page.index("Inactive") < page.index("A &amp; B")
+    assert "&amp;amp;" not in page
+    main._results.clear()
+
+
+def test_friends_cannot_see_or_change_published_ads(forsale, monkeypatch):
+    monkeypatch.setattr(access, "is_admin", lambda e: False)
+    c = TestClient(main.app)
+    assert "car" not in c.get("/sidebar").text
+    for method, path in [("GET", "/ads/car"), ("DELETE", "/ads/car"), ("PUT", "/ads/car"),
+                         ("GET", f"/ad-photo/{'a' * 40}/car/160")]:
+        assert c.request(method, path).status_code == 403
     assert len(forsale.commits) == 1
 
 
-def test_friends_cannot_see_or_take_down_ads(forsale, monkeypatch):
-    monkeypatch.setattr(access, "is_admin", lambda e: False)
-    c = TestClient(main.app)
-    assert c.get("/ads").status_code == 403
-    assert c.delete("/ads/car").status_code == 403
-    assert "/ads" not in c.get("/").text
-    assert not forsale.commits
+def test_css_and_js_addresses_change_with_each_deploy():
+    page = TestClient(main.app).get("/").text
+    v = main.templates.env.globals["v"]
+    assert f"/static/style.css?v={v}" in page and f"/static/app.js?v={v}" in page
