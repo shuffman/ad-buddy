@@ -107,6 +107,16 @@ export class AdBuddy extends DurableObject {
     if (used > 0) await this.ctx.storage.put(key, used - 1);
   }
 
+  // Who published which ad, so friends can take down their own.
+  async setOwner(slug, email) {
+    await this.ctx.storage.put(`owner:${slug}`, email);
+  }
+
+  async ownedBy(email) {
+    const all = await this.ctx.storage.list({ prefix: "owner:" });
+    return [...all].filter(([, e]) => e === email).map(([k]) => k.slice("owner:".length));
+  }
+
   async quotaReleasePending() {
     for (const k of (await this.ctx.storage.list({ prefix: "pending:" })).keys()) {
       await this.quotaRefund(k.slice("pending:".length));
@@ -117,13 +127,15 @@ export class AdBuddy extends DurableObject {
 // Reached only from inside the container, as http://quota.internal/<op>.
 export class Quota extends WorkerEntrypoint {
   async fetch(request) {
-    const { email, day, limit, charge } = await request.json();
+    const { email, day, limit, charge, slug } = await request.json();
     const store = this.env.ADBUDDY.getByName(INSTANCE);
     switch (new URL(request.url).pathname) {
       case "/used": return Response.json({ used: await store.quotaUsed(email, day) });
       case "/consume": return Response.json({ ok: await store.quotaConsume(email, day, limit, charge) });
       case "/settle": await store.quotaSettle(charge); return Response.json({ ok: true });
       case "/refund": await store.quotaRefund(charge); return Response.json({ ok: true });
+      case "/own": await store.setOwner(slug, email); return Response.json({ ok: true });
+      case "/owned": return Response.json({ slugs: await store.ownedBy(email) });
       default: return new Response("not found", { status: 404 });
     }
   }

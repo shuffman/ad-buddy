@@ -239,6 +239,81 @@ if (typeof RAW_LISTING !== 'undefined') {
   }
 
   setListing(RAW_LISTING);
+  if (editor && SAVED_HTML) editor.innerHTML = SAVED_HTML;   // edited by hand earlier
+
+  // ── Save hand edits as they are typed ──
+  // The editor's text as markdown, so the headline stays a headline.
+  function editorMarkdown() {
+    const inline = node => [...node.childNodes].map(n => {
+      if (n.nodeType === Node.TEXT_NODE) return n.textContent.replace(/\s+/g, ' ');
+      if (n.nodeName === 'BR') return '\n';
+      const text = inline(n);
+      if (!text.trim()) return text;
+      if (/^(STRONG|B)$/.test(n.nodeName)) return `**${text}**`;
+      if (/^(EM|I)$/.test(n.nodeName)) return `*${text}*`;
+      return text;
+    }).join('');
+    const isBlock = n => /^(H[1-6]|P|DIV|UL|OL|LI|BLOCKQUOTE|HR|TABLE|PRE|SECTION|ARTICLE)$/.test(n.nodeName);
+    const blocks = [];
+    const walk = parent => {
+      let loose = [];
+      const flush = () => {
+        const text = inline({ childNodes: loose }).trim();
+        if (text) blocks.push(text);
+        loose = [];
+      };
+      parent.childNodes.forEach(n => {
+        if (!isBlock(n)) { loose.push(n); return; }
+        flush();
+        if (/^H[1-6]$/.test(n.nodeName)) {
+          const text = inline(n).trim();
+          if (text) blocks.push('#'.repeat(+n.nodeName[1]) + ' ' + text);
+        } else if (/^[UO]L$/.test(n.nodeName)) {
+          blocks.push([...n.children].map((li, i) =>
+            (n.nodeName === 'OL' ? `${i + 1}. ` : '- ') + inline(li).trim()).join('\n'));
+        } else walk(n);
+      });
+      flush();
+    };
+    if (editor) walk(editor);
+    return blocks.join('\n\n');
+  }
+
+  const saveState = document.getElementById('saveState');
+  let unsaved = false, saveTimer = null, saving = Promise.resolve();
+
+  function saveNow(leaving = false) {
+    clearTimeout(saveTimer);
+    if (!unsaved) return saving;
+    unsaved = false;
+    currentMarkdown = editorMarkdown();
+    const request = fetch(`/draft/${RESULT_ID}`, {
+      method: 'PUT',
+      keepalive: leaving,   // finishes after the page has gone; limited to 64 KB
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ at: Date.now(), listing_text: currentMarkdown, listing_html: editor.innerHTML }),
+    });
+    saving = request.then(res => {
+      if (!res.ok) throw new Error(res.status);
+      if (!unsaved) saveState.textContent = 'Saved';
+    }).catch(() => {
+      unsaved = true;
+      saveState.textContent = 'Not saved';
+    });
+    return saving;
+  }
+
+  editor?.addEventListener('input', () => {
+    unsaved = true;
+    saveState.textContent = 'Saving…';
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(() => saveNow(), 600);
+  });
+  window.addEventListener('pagehide', () => saveNow(true));
+  window.addEventListener('beforeunload', e => {
+    // Only when saving has failed; otherwise pagehide saves it.
+    if (unsaved && saveState.textContent === 'Not saved') e.preventDefault();
+  });
 
   // The server keeps an unpublished ad only while it is awake. Keep it awake for
   // up to 3 hours after the last thing done here, and say so if the ad is gone.
@@ -315,6 +390,7 @@ if (typeof RAW_LISTING !== 'undefined') {
     btn.disabled = true;
     btn.innerHTML = '<i class="bi bi-arrow-clockwise spin"></i> Regenerating…';
     if (editor) editor.style.opacity = '0.35';
+    await saveNow();   // so a late save cannot land on top of the new text
 
     try {
       const res = await fetch(`/regenerate/${RESULT_ID}`, {
@@ -325,6 +401,7 @@ if (typeof RAW_LISTING !== 'undefined') {
       const data = await res.json();
       if (data.error) throw new Error(data.error);
       setListing(data.listing_text);
+      saveState.textContent = '';
     } catch (e) {
       alert('Regeneration failed: ' + e.message);
     } finally {
@@ -366,6 +443,7 @@ if (typeof RAW_LISTING !== 'undefined') {
     refineBtn.disabled = true;
     refineBtn.innerHTML = '<i class="bi bi-hourglass-split"></i> Applying…';
     if (editor) editor.style.opacity = '0.35';
+    await saveNow();   // the correction applies to the text as edited
 
     try {
       const res = await fetch(`/refine/${RESULT_ID}`, {
@@ -379,6 +457,7 @@ if (typeof RAW_LISTING !== 'undefined') {
       const data = await res.json();
       if (data.error) throw new Error(data.error);
       setListing(data.listing_text);
+      saveState.textContent = '';
     } catch (e) {
       alert('Could not apply correction: ' + e.message);
     } finally {
@@ -436,7 +515,7 @@ if (typeof RAW_LISTING !== 'undefined') {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           listing_html: editor?.innerHTML || '',
-          listing_text: editor?.innerText || '',
+          listing_text: editorMarkdown(),
         }),
       });
       const data = await res.json();

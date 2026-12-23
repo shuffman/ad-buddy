@@ -134,3 +134,32 @@ def _finish(op: str, email: str, charge: str) -> None:
             log.warning("quota %s failed (try %d of 3): %r", op, attempt + 1, e)
             time.sleep(1 + attempt)
     log.error("quota %s gave up; the charge is released when the container next starts", op)
+
+
+# ── Who published which ad ────────────────────────────────────────────────────
+#
+# Kept by the Worker, not in the forsale repo, which is public.
+
+_owners: dict[str, str] = {}   # slug → email; local runs only
+
+
+def claim(slug: str, email: str) -> None:
+    """Record who published an ad."""
+    if not QUOTA_URL:
+        _owners[slug] = email
+        return
+    for attempt in range(3):
+        try:
+            _quota("own", email, slug=slug)
+            return
+        except httpx.HTTPError as e:
+            log.warning("recording the owner of %s failed (try %d of 3): %r", slug, attempt + 1, e)
+            time.sleep(1 + attempt)
+    log.error("the owner of %s was not recorded; only an admin can take it down", slug)
+
+
+def owned(email: str) -> set[str]:
+    """The ads this person published."""
+    if not QUOTA_URL:
+        return {slug for slug, e in _owners.items() if e == email}
+    return set(_quota("owned", email)["slugs"])

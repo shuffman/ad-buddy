@@ -8,6 +8,13 @@
   <div class="shell">
 {% include "_aside.html" %}
     <main class="listing-main">
+      {% if not ad %}
+      <div class="listing-detail">
+        <h1>This ad could not be loaded</h1>
+        <p>GitHub, where your ads are kept, did not answer. The ad itself has not changed.</p>
+        <div class="listing-actions"><a class="toolbar-btn primary" href=""><i class="bi bi-arrow-clockwise"></i> Try again</a></div>
+      </div>
+      {% else %}
       <div class="listing-photo {{ '' if ad.active else 'inactive' }}">
         <span class="no-photos">This ad has no photo</span>
         <img src="/listing-photo/{{ ad.commit }}/{{ ad.slug }}/1200" alt="{{ ad.title }}" onload="this.previousElementSibling.remove()" onerror="this.remove()">
@@ -23,13 +30,15 @@
           {% if ad.active %}
           <a class="toolbar-btn primary" href="{{ ad.url }}" target="_blank" rel="noopener"><i class="bi bi-box-arrow-up-right"></i> Open public ad</a>
           <button type="button" class="toolbar-btn" data-do="DELETE" data-busy="Taking down…" data-confirm="Yes, take it down"><i class="bi bi-eye-slash"></i> <span>Take down</span></button>
-          {% else %}
+          {% elif admin %}
           <button type="button" class="toolbar-btn primary" data-do="PUT" data-busy="Putting back…" data-confirm="Yes, make it public"><i class="bi bi-eye"></i> <span>Put back up</span></button>
           {% endif %}
           <button type="button" class="toolbar-btn hidden" id="listingCancel">Cancel</button>
         </div>
+        {% if not ad.active and not admin %}<p>To put this ad back up, ask the site owner.</p>{% endif %}
         <p class="listing-message" id="listingMessage" role="status"></p>
       </div>
+      {% endif %}
     </main>
   </div>
   <script src="/static/app.js?v={{ v }}"></script>

@@ -713,6 +713,8 @@ body.workspace-page {
   color: var(--c-ok);
 }
 .toolbar-spacer { flex: 1; }
+/* Sits in the corner of the editor without taking up a row. */
+.save-state { align-self: flex-end; height: 0; padding: 0.4rem 1rem 0; font-size: var(--text-xs); color: var(--c-ink-2); box-sizing: border-box; z-index: 1; }
 
 /* Listing editor */
 .listing-editor {
@@ -1008,13 +1010,17 @@ body.workspace-page .sidebar { position: static; height: auto; }
   .shell { grid-template-columns: 16rem minmax(0, 1fr); }
   .composer, .listing-main { grid-template-columns: minmax(0, 1fr); gap: 1.5rem; }
   .composer .drop-zone-lg { min-height: 16rem; }
-  body.workspace-page .shell { grid-template-columns: minmax(0, 1fr); }
-  body.workspace-page .sidebar { display: none; }
+  /* The editor needs the full width: your ads go below it. */
+  body.workspace-page { height: auto; min-height: 100%; }
+  body.workspace-page .shell { display: flex; flex-direction: column; }
+  body.workspace-page .workspace { flex: none; height: calc(100dvh - 7.5rem); }   /* leaves the top of the list showing */
+  body.workspace-page .sidebar { order: 2; border-right: 0; border-top: 1px solid var(--c-rule); }
 }
 @media (max-width: 768px) {
   .shell { display: flex; flex-direction: column; }
   .sidebar { order: 2; position: static; height: auto; border-right: 0; border-top: 1px solid var(--c-rule); }
   .sidebar .new-listing.here { display: none; }
+  body.workspace-page .workspace { height: auto; }
   .upload-main, .listing-main { padding-top: 1.5rem; }
 }
 @media (prefers-reduced-motion: reduce) {

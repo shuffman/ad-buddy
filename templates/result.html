@@ -84,6 +84,7 @@
         </button>
       </div>
 
+      <div id="saveState" class="save-state" role="status"></div>
       <div id="listingEditor"
            class="listing-editor"
            contenteditable="true"
@@ -110,6 +111,7 @@
     const RESULT_ID = "{{ result_id }}";
     const IMAGE_COUNT = {{ image_count }};
     const RAW_LISTING = {{ listing_text | tojson }};
+    const SAVED_HTML = {{ listing_html | tojson }};
     const ENHANCE_PRESET = "{{ enhance_preset }}";
   </script>
   <script src="https://cdn.jsdelivr.net/npm/marked@12.0.0/marked.min.js"></script>

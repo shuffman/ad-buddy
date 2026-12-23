@@ -1,5 +1,5 @@
 """
-Push a for-sale listing to the shuffman/forsale GitHub Pages repo via the Contents API.
+Publish for-sale listings to the shuffman/forsale GitHub Pages repo, and take them down.
 """
 
 import asyncio
@@ -35,36 +35,6 @@ def _gh_headers() -> dict:
     }
 
 
-async def _get_file(client: httpx.AsyncClient, path: str) -> tuple[str | None, str | None]:
-    """Returns (content_str, sha) or (None, None) if not found."""
-    r = await client.get(f"{GITHUB_API}/repos/{FORSALE_REPO}/contents/{path}")
-    if r.status_code == 404:
-        return None, None
-    r.raise_for_status()
-    data = r.json()
-    return base64.b64decode(data["content"]).decode("utf-8"), data["sha"]
-
-
-async def _put_file(
-    client: httpx.AsyncClient,
-    path: str,
-    content: bytes,
-    message: str,
-) -> None:
-    """Create or update a file, fetching its current SHA automatically."""
-    r = await client.get(f"{GITHUB_API}/repos/{FORSALE_REPO}/contents/{path}")
-    sha = r.json().get("sha") if r.status_code == 200 else None
-
-    body: dict = {"message": message, "content": base64.b64encode(content).decode()}
-    if sha:
-        body["sha"] = sha
-
-    r = await client.put(
-        f"{GITHUB_API}/repos/{FORSALE_REPO}/contents/{path}", json=body
-    )
-    r.raise_for_status()
-
-
 # ── Entry point ────────────────────────────────────────────────────────────────
 
 async def deploy_listing(
@@ -72,38 +42,51 @@ async def deploy_listing(
     enhanced_images: list[bytes],
     listing_text: str,
     listing_html: str | None = None,
+    slug: str | None = None,
 ) -> str:
     """
-    Write images + listing page + update index to the forsale repo.
-    Returns the public GitHub Pages URL for the new listing.
+    Publish an ad in one commit, so it is either fully public or not at all.
+    Returns its slug. Pass the slug of an ad published earlier to replace it;
+    otherwise the ad gets one that no other ad has used.
     """
-    headers = _gh_headers()
-    slug = make_slug(item_info, listing_text)
+    wanted = make_slug(item_info, listing_text)
+    taken = set() if slug else {ad["slug"] for ad in await list_ads()}   # inactive ones too
+    used = slug
 
-    async with httpx.AsyncClient(headers=headers, timeout=120) as client:
-        # 1. Upload images
-        for i, img_bytes in enumerate(enhanced_images):
-            fname = "hero.jpg" if i == 0 else f"photo-{i}.jpg"
-            await _put_file(
-                client,
-                f"items/{slug}/images/{fname}",
-                img_bytes,
-                f"ad-buddy: add {slug} image {i + 1}",
-            )
+    async with httpx.AsyncClient(headers=_gh_headers(), timeout=120) as client:
+        photos = {}
+        for i, img in enumerate(enhanced_images):
+            blob = await _call(client, "POST", "git/blobs", json={
+                "content": base64.b64encode(img).decode(), "encoding": "base64"})
+            photos["images/" + ("hero.jpg" if i == 0 else f"photo-{i}.jpg")] = blob["sha"]
 
-        # 2. Create/update listing page
-        page_html = _render_listing_page(slug, item_info, listing_text, len(enhanced_images), listing_html)
-        await _put_file(
-            client,
-            f"items/{slug}/index.html",
-            page_html.encode(),
-            f"ad-buddy: add {slug} listing",
-        )
+        def change(files: dict, index: str) -> list[dict]:
+            nonlocal used
+            used = slug or _free_slug(wanted, taken | {p.split("/")[1] for p in files if p.startswith("items/")})
+            folder = f"items/{used}/"
+            page = _render_listing_page(used, item_info, listing_text, len(photos), listing_html)
+            card = _render_index_card(used, item_info, listing_text)
+            old = next((m.group(0) for m in _CARD.finditer(index) if m.group(1) == used), None)
+            updated = index.replace(old.strip(), card) if old else _add_card(index, card)
+            new = {f"{folder}{name}": sha for name, sha in photos.items()}
+            return [_entry(p, sha=None) for p in files
+                    if p.startswith(folder) and p not in new and p != f"{folder}index.html"] \
+                + [_entry(p, sha=sha) for p, sha in new.items()] \
+                + [_entry(f"{folder}index.html", content=page), _entry("index.html", content=updated)]
 
-        # 3. Add card to root index.html
-        await _update_root_index(client, slug, item_info, listing_text)
+        await _commit(client, f"ad-buddy: publish {wanted}", change)
+    return used
 
+
+def public_url(slug: str) -> str:
     return f"{PAGES_BASE}/items/{slug}/"
+
+
+def _free_slug(wanted: str, taken: set[str]) -> str:
+    slug, n = wanted, 2
+    while slug in taken:
+        slug, n = f"{wanted}-{n}", n + 1
+    return slug
 
 
 # ── Your ads: list, take down, put back ───────────────────────────────────────
@@ -132,7 +115,7 @@ def parse_cards(index_html: str) -> list[dict]:
             "price": text("card-badge"),
             "subtitle": text("card-subtitle"),
             "excerpt": text("card-excerpt"),
-            "url": f"{PAGES_BASE}/items/{m.group(1)}/",
+            "url": public_url(m.group(1)),
         })
     return ads[::-1]
 
@@ -150,13 +133,24 @@ async def _ads_at(client: httpx.AsyncClient, commit: str) -> list[dict]:
     return _history[commit]
 
 
+async def _index_log(client: httpx.AsyncClient) -> list[dict]:
+    """Every commit that touched the index, newest first."""
+    log, page = [], 1
+    while True:
+        batch = await _call(client, "GET", "commits", params={
+            "sha": FORSALE_BRANCH, "path": "index.html", "per_page": 100, "page": page})
+        log += batch
+        if len(batch) < 100:
+            return log
+        page += 1
+
+
 async def list_ads() -> list[dict]:
     """Active ads, then inactive ones, each with the commit that holds its files."""
     async with httpx.AsyncClient(headers=_gh_headers(), timeout=30) as client:
         ref, log = await asyncio.gather(
             _call(client, "GET", f"git/ref/heads/{FORSALE_BRANCH}"),
-            _call(client, "GET", "commits",
-                  params={"sha": FORSALE_BRANCH, "path": "index.html", "per_page": 100}),
+            _index_log(client),
         )
         head = ref["object"]["sha"]
         ads = [{**ad, "active": True, "commit": head} for ad in await _ads_at(client, head)]
@@ -247,37 +241,26 @@ async def _commit(client: httpx.AsyncClient, message: str, change) -> bool:
         try:
             await _call(client, "PATCH", f"git/refs/heads/{FORSALE_BRANCH}", json={"sha": new["sha"]})
             return True
+        except httpx.TransportError:   # no answer, but the commit may have landed
+            now = await _call(client, "GET", f"git/ref/heads/{FORSALE_BRANCH}")
+            if now["object"]["sha"] == new["sha"]:
+                return True
+            raise
         except httpx.HTTPStatusError as e:
             if e.response.status_code not in (409, 422):   # another commit landed first: try again
                 raise
     raise RuntimeError("the forsale repo kept changing; try again")
 
 
-# ── Root index update ──────────────────────────────────────────────────────────
-
-async def _update_root_index(
-    client: httpx.AsyncClient,
-    slug: str,
-    item_info: dict,
-    listing_text: str,
-) -> None:
-    current, sha = await _get_file(client, "index.html")
-    if current is None or sha is None:
-        return
-
-    # Don't add duplicate cards
-    if f'href="items/{slug}/"' in current:
-        return
-
-    card = _render_index_card(slug, item_info, listing_text)
-    updated = _add_card(current, card)
-    await _put_file(client, "index.html", updated.encode(), f"ad-buddy: add {slug} to index")
-
+# ── Index page ─────────────────────────────────────────────────────────────────
 
 def _add_card(index: str, card: str) -> str:
     if _INDEX_MARKER in index:
-        return index.replace(_INDEX_MARKER, f"{card}\n\n      {_INDEX_MARKER}")
-    return index.replace("</div>\n  </main>", f"      {card}\n\n    </div>\n  </main>")
+        return index.replace(_INDEX_MARKER, f"{card}\n\n      {_INDEX_MARKER}", 1)
+    updated = index.replace("</div>\n  </main>", f"      {card}\n\n    </div>\n  </main>", 1)
+    if updated == index:
+        raise RuntimeError("the public index page has changed and has no place for a new ad; nothing was published")
+    return updated
 
 
 def _render_index_card(slug: str, item_info: dict, listing_text: str) -> str:
@@ -347,7 +330,9 @@ def _render_listing_page(
                 f'            </div>\n'
             )
 
-    desc_html = listing_html if listing_html else _md_to_html(listing_text)
+    # The headline is already the page's title.
+    desc_html = re.sub(r"<h1[^>]*>.*?</h1>", "", listing_html, count=1, flags=re.S) if listing_html \
+        else _md_to_html(listing_text)
     subject = quote(f"Inquiry: {title}")
 
     inquiry_details = ""

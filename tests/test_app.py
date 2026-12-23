@@ -125,7 +125,7 @@ class FakeGitHub:
 
     def __init__(self, files):
         self.commits = [("c0", "start", files)]
-        self.conflicts, self.new_tree, self.pending = 0, None, None
+        self.conflicts, self.new_tree, self.pending, self.lost_reply = 0, None, None, False
 
     def at(self, sha):
         return next(f for c, _, f in self.commits if c == sha)
@@ -142,8 +142,9 @@ class FakeGitHub:
             return self.ok({"content": self.b64(self.at(req.url.params["ref"])["index.html"])})
         if p == "commits":
             shas = [c for c, _, _ in self.commits]
+            page = int(req.url.params["page"])
             return self.ok([{"sha": c, "commit": {"message": msg}, "parents": [{"sha": shas[i - 1]}] if i else []}
-                            for i, (c, msg, _) in enumerate(self.commits)][::-1])
+                            for i, (c, msg, _) in enumerate(self.commits)][::-1][(page - 1) * 100:page * 100])
         if (m, p) == ("GET", "git/ref/heads/main"):
             return self.ok({"object": {"sha": head}})
         if m == "GET" and p.startswith("git/commits/"):
@@ -153,6 +154,8 @@ class FakeGitHub:
                                      for f, v in self.at(p.split("/")[-1]).items()]})
         if p.startswith("git/blobs/"):
             return self.ok({"content": p[len("git/blobs/"):]})
+        if (m, p) == ("POST", "git/blobs"):
+            return self.ok({"sha": body["content"]})
         if (m, p) == ("POST", "git/trees"):
             self.new_tree = dict(self.at(body["base_tree"]))
             for e in body["tree"]:
@@ -172,7 +175,9 @@ class FakeGitHub:
             if self.conflicts:
                 self.conflicts -= 1
                 return httpx.Response(422)
-            self.commits.append((f"c{len(self.commits)}", self.pending, self.new_tree))
+            self.commits.append(("new" if self.lost_reply else f"c{len(self.commits)}", self.pending, self.new_tree))
+            if self.lost_reply:
+                raise httpx.ReadTimeout("slow", request=req)
             return self.ok({})
         raise AssertionError(f"unexpected {m} {p}")
 
@@ -194,6 +199,7 @@ def forsale(monkeypatch):
     monkeypatch.setenv("GITHUB_TOKEN", "t")
     publisher._history.clear()
     main._results.clear()
+    access._owners.clear()
     real = httpx.AsyncClient
     monkeypatch.setattr(publisher.httpx, "AsyncClient",
                         lambda **k: real(transport=httpx.MockTransport(gh), **k))
@@ -250,6 +256,99 @@ def test_friends_cannot_see_or_change_published_ads(forsale, monkeypatch):
                          ("GET", f"/listing-photo/{'a' * 40}/car/160")]:
         assert c.request(method, path).status_code == 403
     assert len(forsale.commits) == 1
+
+
+def draft(rid, text="# Lamp for the reading corner today", **more):
+    main._results[rid] = {"item_info": {"item": "Lamp"}, "images": [b"one", b"two"], "published": False,
+                          "listing_text": text, "email": "dev@localhost", **more}
+
+
+def test_publish_is_one_commit_and_never_replaces_another_ad(forsale):
+    c = TestClient(main.app)
+    draft("a"), draft("b", images=[b"x"])
+    slug = "lamp-for-the-reading-corner"
+    html = "<h1>Lamp for the reading corner today</h1><p>Nice lamp</p>"
+    assert c.post("/deploy/a", json={"listing_html": html}).json()["url"].endswith(f"/items/{slug}/")
+    assert len(forsale.commits) == 2
+    page = forsale.files[f"items/{slug}/index.html"]
+    assert "Nice lamp" in page and "<h1>" not in page   # the headline is the page's title already
+    assert c.post("/deploy/b", json={}).json()["url"].endswith(f"/items/{slug}-2/")
+    assert forsale.files[f"items/{slug}/images/hero.jpg"] == "one"
+
+    # Publishing the same ad again updates it, and drops a photo it no longer has.
+    main._results["a"]["images"] = [b"new"]
+    assert c.post("/deploy/a", json={"listing_text": "# Different words now"}).json()["url"].endswith(f"/{slug}/")
+    assert {k for k in forsale.files if k.startswith(f"items/{slug}/")} == \
+           {f"items/{slug}/index.html", f"items/{slug}/images/hero.jpg"}
+    assert forsale.files["index.html"].count(f'href="items/{slug}/"') == 1
+    assert "Different words now" in forsale.files["index.html"]
+
+    # An ad that was taken down keeps its address, so it can be put back.
+    c.delete(f"/listing/{slug}-2")
+    draft("d")
+    assert c.post("/deploy/d", json={}).json()["url"].endswith(f"/{slug}-3/")
+
+
+def test_publish_or_put_back_with_no_place_on_the_index_changes_nothing(forsale):
+    c = TestClient(main.app)
+    c.delete("/listing/car")
+    files = {**forsale.files, "index.html": "<main>redesigned</main>"}
+    forsale.commits.append(("hand", "edited by hand", files))
+    draft("a")
+    assert c.put("/listing/car").status_code == 502
+    assert "no place" in c.post("/deploy/a", json={}).json()["error"]
+    assert forsale.files == files and not main._results["a"]["published"]
+
+
+def test_publish_whose_reply_is_lost_still_counts(forsale):
+    draft("a")
+    forsale.lost_reply = True
+    assert "url" in TestClient(main.app).post("/deploy/a", json={}).json()
+    assert main._results["a"]["published"]
+
+
+def test_hand_edits_are_kept(forsale):
+    c = TestClient(main.app)
+    draft("a")
+    new = {"at": 2, "listing_text": "# Edited", "listing_html": "<h1>Edited</h1></script>"}
+    assert c.put("/draft/a", json=new).status_code == 200
+    c.put("/draft/a", json={"at": 1, "listing_text": "# Old", "listing_html": "old"})   # arrives late
+    assert "Edited" in c.get("/sidebar").text
+    page = c.get("/result/a").text
+    assert "Edited" in page and "Edited</h1></script>" not in page
+    assert c.put("/draft/gone", json=new).status_code == 404
+
+
+def test_friends_see_and_take_down_only_their_own_ads(forsale, monkeypatch):
+    monkeypatch.setattr(access, "is_admin", lambda e: False)
+    c = TestClient(main.app)
+    draft("a")
+    c.post("/deploy/a", json={})
+    slug = "lamp-for-the-reading-corner"
+    page = c.get("/sidebar").text
+    assert slug in page and "car-2" not in page
+    assert "Take down" in c.get(f"/listing/{slug}").text
+    assert c.delete("/listing/car").status_code == 403
+    assert c.delete(f"/listing/{slug}").json() == {"ok": True}
+    page = c.get(f"/listing/{slug}").text
+    assert "Inactive" in page and "Put back up" not in page
+    assert c.put(f"/listing/{slug}").status_code == 403
+
+
+def test_ad_page_when_github_is_down(forsale, monkeypatch):
+    async def down():
+        raise httpx.ReadTimeout("slow")
+    monkeypatch.setattr(publisher, "list_ads", down)
+    r = TestClient(main.app).get("/listing/car")
+    assert r.status_code == 503 and "could not be loaded" in r.text
+
+
+def test_old_inactive_ads_stay_listed(forsale):
+    c = TestClient(main.app)
+    c.delete("/listing/car")
+    forsale.commits += [(f"x{i}", "other", forsale.files) for i in range(250)]
+    assert states() == {"car": False, "car-2": True}
+    assert c.put("/listing/car").json() == {"ok": True}
 
 
 def test_css_and_js_addresses_change_with_each_deploy():

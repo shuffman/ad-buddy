@@ -95,6 +95,7 @@ async def result_page(request: Request, result_id: str):
             "result_id": result_id,
             "image_count": len(data["images"]),
             "listing_text": data["listing_text"],
+            "listing_html": data.get("listing_html"),
             "enhance_preset": data.get("enhance_preset", "standard"),
             "drive_error": data.get("drive_error"),
         },
@@ -329,9 +330,24 @@ async def regenerate(result_id: str, request: Request):
             data["item_info"], img_b64, pdf_b64 or None, extra_info,
         )
         data["listing_text"] = listing_text
+        data["listing_html"] = None
         return JSONResponse({"listing_text": listing_text})
     except Exception as e:
         return JSONResponse({"error": str(e)}, status_code=500)
+
+
+# ── Save hand edits ───────────────────────────────────────────────────────────
+
+@app.put("/draft/{result_id}")
+async def save_draft(result_id: str, request: Request):
+    """Keep what was typed in the editor. `at` is the browser's clock: an older save never wins."""
+    data = _results.get(result_id)
+    if not data:
+        return JSONResponse({"error": "This ad has expired."}, status_code=404)
+    body = await request.json()
+    if body["at"] > data.get("saved_at", 0):
+        data.update(listing_text=body["listing_text"], listing_html=body["listing_html"], saved_at=body["at"])
+    return JSONResponse({"ok": True})
 
 
 # ── Refine listing with corrections ───────────────────────────────────────────
@@ -357,6 +373,7 @@ async def refine(result_id: str, request: Request):
     try:
         refined = await refine_listing(current_text, correction)
         data["listing_text"] = refined
+        data["listing_html"] = None
         return JSONResponse({"listing_text": refined})
     except Exception as e:
         return JSONResponse({"error": str(e)}, status_code=500)
@@ -465,14 +482,20 @@ async def deploy(result_id: str, request: Request):
     listing_text = body.get("listing_text") or data["listing_text"]
 
     try:
-        url = await deploy_listing(
-            item_info=data["item_info"],
-            enhanced_images=data["images"],
-            listing_text=listing_text,
-            listing_html=listing_html,
-        )
-        data["published"] = True
-        return JSONResponse({"url": url})
+        # One at a time per ad: a second click updates the ad instead of adding another.
+        async with data.setdefault("publishing", asyncio.Lock()):
+            slug = await deploy_listing(
+                item_info=data["item_info"],
+                enhanced_images=data["images"],
+                listing_text=listing_text,
+                listing_html=listing_html,
+                slug=data.get("slug"),
+            )
+            first = not data.get("published")
+            data.update(slug=slug, published=True)
+        if first:
+            await asyncio.to_thread(access.claim, slug, request.state.email)
+        return JSONResponse({"url": publisher.public_url(slug)})
     except ValueError as e:
         return JSONResponse({"error": str(e)}, status_code=400)
     except Exception as e:
@@ -481,16 +504,23 @@ async def deploy(result_id: str, request: Request):
 
 # ── Your ads: the sidebar, one ad's page, take down and put back ──────────────
 #
-# Published ads belong to the site owner, so only admins see and change them.
-# Friends see their own drafts.
+# Admins see and change every published ad. Friends see the ones they published
+# and can take those down; only an admin can put an ad back.
 
 _photos: dict[tuple[str, str, int], bytes] = {}   # (commit, slug, width) → JPEG
 _PHOTO_WIDTHS = (160, 1200)
 
 
-def _require_admin(request: Request) -> None:
-    if not access.is_admin(request.state.email):
-        raise HTTPException(status_code=403, detail="Only the site owner can manage published ads.")
+async def _require_own(request: Request, slug: str) -> None:
+    email = request.state.email
+    if access.is_admin(email):
+        return
+    try:
+        mine = await asyncio.to_thread(access.owned, email)
+    except httpx.HTTPError:
+        raise HTTPException(status_code=503, detail="Your ads could not be checked. Try again in a minute.")
+    if slug not in mine:
+        raise HTTPException(status_code=403, detail="Only the person who published this ad can manage it.")
 
 
 def _check_slug(slug: str) -> None:
@@ -507,11 +537,12 @@ async def sidebar(request: Request, current: str = ""):
         if d.get("email") == email and not d.get("published")
     ]
     ads, error = [], False
-    if access.is_admin(email):
-        try:
-            ads = await publisher.list_ads()
-        except (httpx.HTTPError, ValueError):
-            error = True
+    try:
+        mine = None if access.is_admin(email) else await asyncio.to_thread(access.owned, email)
+        if mine is None or mine:
+            ads = [a for a in await publisher.list_ads() if mine is None or a["slug"] in mine]
+    except (httpx.HTTPError, ValueError):
+        error = True
     return templates.TemplateResponse(
         "_sidebar.html",
         {"request": request, "drafts": drafts, "ads": ads, "error": error, "current": current},
@@ -526,19 +557,25 @@ async def ads_index():
 
 @app.get("/listing/{slug}", response_class=HTMLResponse)
 async def ad_page(request: Request, slug: str):
-    _require_admin(request)
     _check_slug(slug)
-    ad = next((a for a in await publisher.list_ads() if a["slug"] == slug), None)
-    if not ad:
+    await _require_own(request, slug)
+    try:
+        ads = await publisher.list_ads()
+    except (httpx.HTTPError, ValueError):
+        ads = None
+    ad = next((a for a in ads or [] if a["slug"] == slug), None)
+    if ads is not None and not ad:
         raise HTTPException(status_code=404, detail="There is no ad with that name.")
     return templates.TemplateResponse(
-        "listing.html", {"request": request, "ad": ad, "current": slug}, headers={"Cache-Control": "no-store"})
+        "listing.html",
+        {"request": request, "ad": ad, "current": slug, "admin": access.is_admin(request.state.email)},
+        status_code=200 if ad else 503, headers={"Cache-Control": "no-store"})
 
 
 @app.get("/listing-photo/{commit}/{slug}/{width}")
 async def ad_photo(request: Request, commit: str, slug: str, width: int):
-    _require_admin(request)
     _check_slug(slug)
+    await _require_own(request, slug)
     if not re.fullmatch(r"[0-9a-f]{40}", commit) or width not in _PHOTO_WIDTHS:
         raise HTTPException(status_code=404)
     key = (commit, slug, width)
@@ -564,12 +601,14 @@ async def delete_ad(request: Request, slug: str):
 
 @app.put("/listing/{slug}")
 async def restore_ad(request: Request, slug: str):
+    if not access.is_admin(request.state.email):
+        raise HTTPException(status_code=403, detail="Only the site owner can put an ad back up.")
     return await _change_ad(request, slug, publisher.put_back, "That ad is already up, or no longer exists.")
 
 
 async def _change_ad(request: Request, slug: str, change, nothing: str):
-    _require_admin(request)
     _check_slug(slug)
+    await _require_own(request, slug)
     try:
         done = await change(slug)
     except Exception as e:
