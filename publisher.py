@@ -25,8 +25,7 @@ def _gh_headers() -> dict:
     if not token:
         raise ValueError(
             "GITHUB_TOKEN is not set. "
-            "Run: railway variables --set \"GITHUB_TOKEN=ghp_...\" "
-            "then redeploy."
+            "In worker/, run: npx wrangler secret put GITHUB_TOKEN"
         )
     return {
         "Authorization": f"Bearer {token}",

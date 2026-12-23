@@ -7,7 +7,7 @@ Setup (one-time, ~5 min):
   2. Enable the "Google Drive API" in APIs & Services → Library
   3. Go to APIs & Services → Credentials → Create Credentials → API key
   4. (Optional but recommended) Restrict the key to the Drive API
-  5. railway variables --set "GOOGLE_DRIVE_API_KEY=AIza..."
+  5. cd worker && npx wrangler@4.176.2 secret put GOOGLE_DRIVE_API_KEY
 """
 
 import asyncio
@@ -54,7 +54,7 @@ def _api_key() -> str:
             "GOOGLE_DRIVE_API_KEY is not set. "
             "Quick setup: console.cloud.google.com → new project → "
             "enable Drive API → Credentials → Create API key. "
-            "Then: railway variables --set \"GOOGLE_DRIVE_API_KEY=AIza...\""
+            "Then, in worker/: npx wrangler secret put GOOGLE_DRIVE_API_KEY"
         )
     return key
 
