@@ -56,6 +56,7 @@ export class AdBuddy extends DurableObject {
         env,
         labels: { version },
       });
+      console.log(`container starting: commit ${this.env.COMMIT}, version ${version}`);
       c.monitor().catch((e) => console.error("container stopped", e));
       await c.setInactivityTimeout(IDLE_MS);
     }

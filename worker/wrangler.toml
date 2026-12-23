@@ -27,6 +27,11 @@ build_context = ".."
 name = "ADBUDDY"
 class_name = "AdBuddy"
 
+# Without this, a deploy leaves the old app running for up to 5 minutes while
+# anyone has a page open.
+[durable_objects.code_update_strategy]
+mode = "immediate"
+
 [exports.AdBuddy]
 type = "durable-object"
 storage = "sqlite"
