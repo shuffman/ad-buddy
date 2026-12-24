@@ -622,16 +622,15 @@ body.workspace-page {
 /* Thumbnail strip: the selected thumb is full brightness with a light frame;
    the rest are dimmed, so selection reads by lightness, not hue. */
 .thumb-strip {
-  height: 66px;
+  max-height: 40%;
   flex-shrink: 0;
   display: flex;
+  flex-wrap: wrap;   /* every photo in view: a sideways scroll hid the ones past the edge */
   gap: 3px;
   padding: 3px;
   border-top: 1px solid var(--c-hero-rule);
-  overflow-x: auto;
-  scrollbar-width: none;
+  overflow-y: auto;
 }
-.thumb-strip::-webkit-scrollbar { display: none; }
 .thumb-btn {
   flex-shrink: 0;
   width: 94px;

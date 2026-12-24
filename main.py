@@ -163,6 +163,12 @@ async def process(
     return JSONResponse({"job_id": job_id})
 
 
+def _display_order(order, n: int) -> list[int]:
+    """The model's 1-based photo order as indexes. Any photo it left out goes last, so none is lost."""
+    picked = [i - 1 for i in order if type(i) is int and 1 <= i <= n] if isinstance(order, list) else []
+    return list(dict.fromkeys(picked + list(range(n))))
+
+
 # ── Background job ─────────────────────────────────────────────────────────────
 
 async def _run_job(
@@ -221,14 +227,14 @@ async def _run_job(
                 return_exceptions=True,
             ),
             asyncio.gather(
-                *[loop.run_in_executor(_executor, resize_for_analysis, r) for r in raw_images[:6]],
+                *[loop.run_in_executor(_executor, resize_for_analysis, r) for r in raw_images],
                 return_exceptions=True,
             ),
         )
 
-        enhanced_images = [r for r in enhanced_results if isinstance(r, bytes)]
-        resized_images = [r for r in resized_results if isinstance(r, bytes)]
-        unread = n - len(enhanced_images)
+        photos = [p for p in zip(raw_images, enhanced_results, resized_results)
+                  if isinstance(p[1], bytes) and isinstance(p[2], bytes)]
+        unread = n - len(photos)
         if unread:
             note = f"{unread} of {n} photos could not be read and were left out."
             job["drive_error"] = " ".join(filter(None, [job["drive_error"], note]))
@@ -236,7 +242,7 @@ async def _run_job(
         # ── 3. Analyze ──────────────────────────────────────────────────────
         status("analyzing", "Analyzing item…", 62)
 
-        img_b64_small = [base64.b64encode(r).decode() for r in resized_images]
+        img_b64_small = [base64.b64encode(small).decode() for _, _, small in photos]
         pdf_b64 = [base64.b64encode(r).decode() for r in raw_pdfs[:5]]
 
         try:
@@ -244,13 +250,16 @@ async def _run_job(
         except Exception:
             item_info = {}
 
+        photos = [photos[i] for i in _display_order(item_info.pop("photo_order", None), len(photos))]
+        raw_images, enhanced_images, small_images = ([p[k] for p in photos] for k in range(3))
+
         # ── 4. Generate listing ─────────────────────────────────────────────
         status("generating", "Writing your listing…", 78)
 
-        img_b64_full = [base64.b64encode(r).decode() for r in enhanced_images[:4]]
+        img_b64_small = [base64.b64encode(r).decode() for r in small_images]
         try:
             listing_text = await generate_listing(
-                item_info, img_b64_full, pdf_b64 or None, extra_info or None
+                item_info, img_b64_small, pdf_b64 or None, extra_info or None
             )
         except Exception as e:
             listing_text = f"*(Could not generate listing: {e})*"
@@ -262,6 +271,7 @@ async def _run_job(
             "extra_info": extra_info,
             "raw_images": raw_images,
             "images": enhanced_images,
+            "small_images": small_images,
             "pdfs": raw_pdfs,
             "listing_text": listing_text,
             "enhance_preset": "standard",
@@ -322,7 +332,7 @@ async def regenerate(result_id: str, request: Request):
     # fall back to what was submitted with the original form.
     extra_info = body.get("extra_info", "").strip() or data.get("extra_info") or None
 
-    img_b64 = [base64.b64encode(img).decode() for img in data["images"][:4]]
+    img_b64 = [base64.b64encode(img).decode() for img in data["small_images"]]
     pdf_b64 = [base64.b64encode(d).decode() for d in data.get("pdfs", [])[:5]]
 
     try:

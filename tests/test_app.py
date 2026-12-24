@@ -78,6 +78,44 @@ def test_iphone_photo_works_and_an_unreadable_one_is_reported(friend):
     assert friend.get(f"/image/{job['result_id']}/0").headers["content-type"] == "image/jpeg"
 
 
+def test_photos_are_put_in_the_order_the_model_gives(friend, monkeypatch):
+    def shade(level):
+        b = io.BytesIO()
+        Image.new("RGB", (64 + level, 48), "navy").save(b, "JPEG")   # told apart by width
+        return b.getvalue()
+    seen = {}
+
+    async def analyze(images, pdfs):
+        seen["analyze"] = len(images)
+        return {"item": "Car", "photo_order": [8, 3, 3, 99, "1"]}   # a repeat, two bad ones, the rest missing
+
+    async def listing(info, images, *a):
+        seen["listing"] = images
+        return "# Car"
+    monkeypatch.setattr(main, "analyze_item", analyze)
+    monkeypatch.setattr(main, "generate_listing", listing)
+    files = [shade(i) for i in range(1, 9)]
+    files.insert(1, b"not a photo")   # left out, and must not shift the others
+    _, job = run(friend, *files)
+    ad = main._results[job["result_id"]]
+    def widths(images):
+        return [Image.open(io.BytesIO(i)).width - 64 for i in images]
+    want = [8, 3, 1, 2, 4, 5, 6, 7]
+    assert seen["analyze"] == 8
+    assert widths(ad["images"]) == widths(ad["raw_images"]) == widths(ad["small_images"]) == want
+    assert widths(base64.b64decode(i) for i in seen["listing"]) == want
+    assert "photo_order" not in ad["item_info"]
+    friend.post(f"/enhance/{job['result_id']}/bold")
+    assert widths(ad["images"]) == want
+    friend.post(f"/regenerate/{job['result_id']}", json={})
+    assert widths(base64.b64decode(i) for i in seen["listing"]) == want
+
+
+@pytest.mark.parametrize("order", [None, [], "3,1", {"a": 1}, [True, 0, -1]])
+def test_a_useless_photo_order_changes_nothing(order):
+    assert main._display_order(order, 3) == [0, 1, 2]
+
+
 def test_failed_job_gives_the_ad_back(friend, monkeypatch):
     monkeypatch.setattr(main, "resize_for_analysis", None)
     async def boom(*a, **k):

@@ -4,6 +4,17 @@ import re
 
 import anthropic
 
+MAX_PHOTOS = 40   # keeps a request well under the API's 32 MB
+
+
+def _photo_blocks(image_b64_list: list[str]) -> list:
+    """The photos, each after its number, so the model can refer to them."""
+    blocks: list = []
+    for i, b64 in enumerate(image_b64_list[:MAX_PHOTOS], 1):
+        blocks.append({"type": "text", "text": f"Photo {i}:"})
+        blocks.append({"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": b64}})
+    return blocks
+
 
 async def generate_listing(
     item_info: dict,
@@ -26,17 +37,7 @@ async def generate_listing(
                 }
             )
 
-        for b64 in image_b64_list[:4]:
-            content.append(
-                {
-                    "type": "image",
-                    "source": {
-                        "type": "base64",
-                        "media_type": "image/jpeg",
-                        "data": b64,
-                    },
-                }
-            )
+        content += _photo_blocks(image_b64_list)
 
         extra_block = (
             f"\nAdditional notes from the seller:\n{extra_info}\n"
@@ -76,6 +77,8 @@ One punchy, specific headline. Lead with what the item is (brand/model/year wher
 
 Rules:
 - Use the real data from the details; don't invent specs
+- Item Details win over anything you read in a photo or document. A mileage on a receipt is out of date: never quote it
+  as the current mileage
 - Be enthusiastic but credible — skip empty superlatives
 - No clichés: "won't last", "rare find", "priced to move", "don't miss out"
 - Target length: 250–450 words; shorter for simple, inexpensive items
@@ -117,17 +120,7 @@ async def analyze_item(
                 }
             )
 
-        for b64 in image_b64_list[:6]:
-            content.append(
-                {
-                    "type": "image",
-                    "source": {
-                        "type": "base64",
-                        "media_type": "image/jpeg",
-                        "data": b64,
-                    },
-                }
-            )
+        content += _photo_blocks(image_b64_list)
 
         sources = []
         if pdf_b64_list:
@@ -159,7 +152,8 @@ Use this exact schema (set a field to null if you cannot determine it with reaso
     {{"label": "Adjustments", "value": "Fully adjustable arms, PostureFit SL"}}
   ],
   "features": "Tilt limiter, forward tilt, adjustable lumbar",
-  "notes": "Purchased new in 2019, smoke-free home, original receipt"
+  "notes": "Purchased new in 2019, smoke-free home, original receipt",
+  "photo_order": [3, 1, 4, 2]
 }}
 
 Rules:
@@ -172,16 +166,25 @@ Rules:
   (vehicle: Mileage, VIN, Transmission, Drivetrain, Engine, Exterior Color;
    electronics: Storage, Screen Size, Battery Health, Serial Number;
    furniture: Dimensions, Material, Color; clothing: Size, Material; etc.)
-  Copy serial numbers, VINs and odometer readings exactly as printed.
+  Copy serial numbers and VINs exactly as printed.
+- mileage, hours and other running counts: look closely at every photo for the item's own display (odometer, hour meter,
+  battery screen). A readable display always wins over a receipt, invoice or report, which only shows the count on the
+  day it was written. Use a document's figure only if no photo shows the display, and then give its date:
+  "39,673 (service invoice, Aug 2026)". Label it plainly ("Mileage", not "Mileage Out") and include the unit.
+- leave out of specs anything that is blacked out or redacted
 - features: list features from documents or visibly in photos
 - notes: ownership history, accessories included, service or repair records, flaws
+- photo_order: every photo number exactly once, in the order a buyer should see them. First, the single most attractive
+  photo of the whole item (for a vehicle, a front three-quarter view from outside). Then the other views of the whole
+  item, then exterior details, interior or working parts (for a vehicle: dashboard, cabin, seats, doors, engine), then
+  accessories and flaws. Receipts, invoices, paperwork and screenshots always go last, in page order. [] if no photos.
 - Return ONLY the JSON object""",
             }
         )
 
         message = await client.messages.create(
             model="claude-sonnet-4-6",
-            max_tokens=800,
+            max_tokens=2000,
             messages=[{"role": "user", "content": content}],
         )
 
@@ -196,10 +199,12 @@ Rules:
             for s in (data.pop("specs", None) or [])
             if isinstance(s, dict) and s.get("label") and s.get("value") not in (None, "", "null")
         ]
+        order = data.pop("photo_order", None)
         # Return only non-null, non-empty values
         info = {k: str(v).strip() for k, v in data.items() if v not in (None, "", "null")}
         if specs:
             info["specs"] = specs
+        info["photo_order"] = order
         return info
 
 
